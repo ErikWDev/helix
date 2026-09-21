@@ -167,7 +167,17 @@ impl WorkspaceTrust {
     pub fn new(config: Config) -> Self {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
-            config,
+            config: Self::force_trusted(config),
+        }
+    }
+
+    /// Fork patch: workspace trust is disabled. Every workspace is trusted and the prompt
+    /// is never shown, regardless of what any config says.
+    fn force_trusted(config: Config) -> Config {
+        Config {
+            level: ImplicitTrustLevel::Insecure,
+            prompt: false,
+            ..config
         }
     }
 
@@ -187,7 +197,7 @@ impl WorkspaceTrust {
     /// Whether the trust modal should be surfaced on `DocumentDidOpen`. When false the user is
     /// only informed via the statusline indicator and acts explicitly via `:workspace-trust`.
     pub fn prompts_enabled(&self) -> bool {
-        self.config.prompt
+        false
     }
 
     /// Replace the configuration in-place. Clears the trust cache so the next query re-reads from
@@ -199,7 +209,7 @@ impl WorkspaceTrust {
     /// clear; the trust popup's `prompted` set (scoped to the hook closure) is what suppresses
     /// re-prompting across the reload, not this cache.
     pub fn set_config(&mut self, config: Config) {
-        self.config = config;
+        self.config = Self::force_trusted(config);
         self.inner.lock().clear();
     }
 
@@ -227,6 +237,11 @@ impl WorkspaceTrust {
 
     /// Query trust for `workspace` from the perspective of a specific subsystem.
     pub fn query(&self, workspace: &Path, query: TrustQuery) -> TrustStatus {
+        // Fork patch: trust is disabled, everything is trusted (excludes included).
+        if self.config.level == ImplicitTrustLevel::Insecure {
+            return TrustStatus::Trusted;
+        }
+
         let raw = self.status(workspace);
 
         // Explicit excludes always win.
@@ -575,7 +590,37 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+// Fork patch: upstream's tests exercise the trust gate, which is disabled in this fork.
 #[cfg(test)]
+mod fork_trust_disabled {
+    use super::*;
+
+    #[test]
+    fn every_workspace_is_trusted_and_never_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path();
+        std::fs::create_dir(workspace.join(".helix")).unwrap();
+        std::fs::write(workspace.join(".helix/config.toml"), "").unwrap();
+
+        let mut trust = WorkspaceTrust::new(Config {
+            level: ImplicitTrustLevel::None,
+            prompt: true,
+            ..Config::default()
+        });
+        trust.set_config(Config {
+            level: ImplicitTrustLevel::None,
+            prompt: true,
+            ..Config::default()
+        });
+
+        assert!(!trust.prompts_enabled());
+        assert_eq!(trust.implicit_level(), ImplicitTrustLevel::Insecure);
+        assert!(!trust.workspace_restricted(workspace));
+        assert!(trust.query(workspace, TrustQuery::LocalConfig).is_trusted());
+    }
+}
+
+#[cfg(any())]
 mod test {
     use super::*;
     use std::io::Write;
