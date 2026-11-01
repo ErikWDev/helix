@@ -87,8 +87,8 @@ use std::{
 };
 
 use helix_stdx::Url;
-use once_cell::sync::Lazy;
 use serde::de::{self, Deserialize, Deserializer};
+use std::sync::LazyLock;
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{sinks, BinaryDetection, SearcherBuilder};
@@ -604,6 +604,7 @@ impl MappableCommand {
         shell_append_output, "Append shell command output after selections",
         shell_keep_pipe, "Filter selections with shell predicate",
         suspend, "Suspend and return to shell",
+        compile_and_run, "Compile and run the current project (see :set-run-command)",
         rename_symbol, "Rename symbol",
         increment, "Increment item under cursor",
         decrement, "Decrement item under cursor",
@@ -3560,18 +3561,10 @@ fn changed_file_picker(cx: &mut Context) {
     .with_preview(|_editor, meta| Some((meta.path().into(), None)));
     let injector = picker.injector();
 
-    let trust_full = cx
-        .editor
-        .workspace_trust
-        .query(
-            &helix_loader::find_workspace_in(&cwd).0,
-            helix_loader::workspace_trust::TrustQuery::Git,
-        )
-        .is_trusted();
     cx.editor
         .diff_providers
         .clone()
-        .for_each_changed_file(cwd, trust_full, move |change| match change {
+        .for_each_changed_file(cwd, move |change| match change {
             Ok(change) => injector.push(change).is_ok(),
             Err(err) => {
                 status::report_blocking(err);
@@ -3581,7 +3574,19 @@ fn changed_file_picker(cx: &mut Context) {
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
-pub fn command_palette(cx: &mut Context) {
+pub fn compile_and_run(cx: &mut Context) {
+    let mut cx = compositor::Context {
+        editor: cx.editor,
+        jobs: cx.jobs,
+        scroll: None,
+    };
+    let cmd = typed::TYPABLE_COMMAND_MAP.get("run").unwrap();
+    if let Err(err) = typed::execute_command(&mut cx, cmd, "", PromptEvent::Validate) {
+        cx.editor.set_error(err.to_string());
+    }
+}
+
+fn command_palette(cx: &mut Context) {
     let register = cx.register;
     let count = cx.count;
 
@@ -4936,7 +4941,7 @@ pub(crate) enum Paste {
     Cursor,
 }
 
-static LINE_ENDING_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"\r\n|\r|\n").unwrap());
+static LINE_ENDING_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r\n|\r|\n").unwrap());
 
 fn paste_impl(
     values: &[String],
@@ -6595,11 +6600,25 @@ async fn shell_impl_async(
     ensure!(!shell.is_empty(), "No shell set");
 
     let mut process = Command::new(&shell[0]);
-    process
-        .args(&shell[1..])
-        .arg(cmd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    process.args(&shell[1..]);
+    match helix_stdx::shell::ShellKind::detect(&shell[0]).verbatim_command(cmd) {
+        #[cfg(windows)]
+        Some(command) => process.raw_arg(command),
+        _ => process.arg(cmd),
+    }
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    // Run the shell in its own session, without a controlling terminal. Otherwise an interactive
+    // shell (`shell = ["zsh", "-ic"]`) takes the terminal's foreground for job control, and Helix
+    // is stopped by SIGTTIN as soon as it reads input while the command runs.
+    #[cfg(unix)]
+    unsafe {
+        process.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
 
     if input.is_some() || cfg!(windows) {
         process.stdin(Stdio::piped());

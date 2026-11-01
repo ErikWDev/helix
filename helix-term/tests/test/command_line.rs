@@ -70,6 +70,30 @@ async fn variable_expansion() -> anyhow::Result<()> {
         Severity::Info,
     )
     .await?;
+    // Single-letter short names, bare or delimited:
+    test_statusline(r#":echo "%l:%c""#, "1:1", Severity::Info).await?;
+    test_statusline(r#":echo "%{l}x""#, "1x", Severity::Info).await?;
+    test_statusline(r#":echo %t"#, "text", Severity::Info).await?;
+    // Shell-quoted variables, and bare `%q` for the quoted selection:
+    test_statusline(r#":echo %q{t}"#, "'text'", Severity::Info).await?;
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_input_text("#[it's $HOME|]#")
+            .build()?,
+        Some(":echo %q<ret>"),
+        Some(&|app| {
+            let (status, _) = app.editor.get_status().unwrap();
+            assert_eq!(status.as_ref(), r"'it'\''s $HOME'");
+        }),
+        false,
+    )
+    .await?;
+    test_statusline(
+        r#":echo %x"#,
+        "'echo': unknown variable 'x'",
+        Severity::Error,
+    )
+    .await?;
 
     Ok(())
 }
@@ -150,11 +174,87 @@ async fn register_expansion() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn percent_escaping() -> anyhow::Result<()> {
+    // A lone percent is the file path, which is the working directory for a scratch buffer.
+    let cwd = helix_stdx::env::current_working_dir();
+    let cwd = cwd.to_string_lossy();
+    test_statusline(r#":echo %"#, &cwd, Severity::Info).await?;
+    test_statusline(r#":echo %sh{echo "%"}"#, &cwd, Severity::Info).await?;
+    test_statusline(r#":echo %sh{echo 10%%}"#, "10%", Severity::Info).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_command() -> anyhow::Result<()> {
     test_statusline(
-        r#":sh echo hello 10%"#,
-        "'run-shell-command': '%' was not properly escaped. Please use '%%'",
+        ":run",
+        "'run': No run command for this file. Set one with `:sr <command>` or in [editor.run-commands]",
         Severity::Error,
     )
     .await?;
+
+    // The command is stored as written, to be expanded when it runs.
+    test_key_sequence(
+        &mut AppBuilder::new().build()?,
+        Some(":sr echo %f % \"%{cursor_line}\"<ret>"),
+        Some(&|app| {
+            assert_eq!(
+                app.editor.run_command.as_deref(),
+                Some(r#"echo %f % "%{cursor_line}""#)
+            );
+        }),
+        false,
+    )
+    .await?;
+
+    test_key_sequence(
+        &mut AppBuilder::new().build()?,
+        Some(":sr echo hi<ret>:sr --clear<ret>"),
+        Some(&|app| {
+            assert_eq!(app.editor.run_command, None);
+            let (status, _) = app.editor.get_status().unwrap();
+            assert_eq!(status, "Run command cleared");
+        }),
+        false,
+    )
+    .await?;
+
+    // `#` runs it, expanding variables first.
+    test_key_sequence(
+        &mut AppBuilder::new().build()?,
+        Some(":sr echo %l<ret>#"),
+        Some(&|app| {
+            let (status, severity) = app.editor.get_status().unwrap();
+            assert_eq!(*severity, Severity::Info);
+            assert!(status.ends_with(": echo 1"), "{status}");
+        }),
+        false,
+    )
+    .await?;
+
+    // Without `:set-run-command` the command comes from `editor.run-commands`.
+    let file = tempfile::Builder::new().suffix(".md").tempfile()?;
+    let mut config = test_config();
+    config
+        .editor
+        .run_commands
+        .insert("md".to_string(), "echo %l".to_string());
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_file(file.path(), None)
+            .with_config(config)
+            .build()?,
+        Some(":run<ret>"),
+        Some(&|app| {
+            assert_eq!(
+                app.editor.run_command(),
+                Some(("echo %l".to_string(), "editor.run-commands.md".to_string()))
+            );
+            let (status, _) = app.editor.get_status().unwrap();
+            assert!(status.ends_with(": echo 1"), "{status}");
+        }),
+        false,
+    )
+    .await?;
+
     Ok(())
 }

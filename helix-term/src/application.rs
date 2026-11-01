@@ -91,12 +91,7 @@ fn setup_integration_logging() {
 }
 
 impl Application {
-    pub fn new(
-        args: Args,
-        config: Config,
-        lang_loader: syntax::Loader,
-        workspace_trust: helix_loader::workspace_trust::WorkspaceTrust,
-    ) -> Result<Self, Error> {
+    pub fn new(args: Args, config: Config, lang_loader: syntax::Loader) -> Result<Self, Error> {
         #[cfg(feature = "integration")]
         setup_integration_logging();
 
@@ -129,8 +124,10 @@ impl Application {
                 &config.editor
             })),
             handlers,
-            workspace_trust,
         );
+        if let Some(socket) = args.hot_socket.as_ref() {
+            crate::handlers::hot::command(Some(&socket.to_string_lossy()), &editor)?;
+        }
         Self::load_configured_theme(&mut editor, &config.load(), &mut terminal, theme_mode);
 
         let keys = Box::new(Map::new(Arc::clone(&config), |config: &Config| {
@@ -419,15 +416,10 @@ impl Application {
             let default_config = Config::load_default()
                 .map_err(|err| anyhow::anyhow!("Failed to load config: {}", err))?;
 
-            // Apply any change to editor.workspace_trust before reading local language config.
-            self.editor
-                .workspace_trust
-                .set_config((&default_config.editor.workspace_trust).into());
-
             // Update the syntax language loader before setting the theme. Setting the theme will
             // call `Loader::set_scopes` which must be done before the documents are re-parsed for
             // the sake of locals highlighting.
-            let lang_loader = helix_core::config::user_lang_loader(&self.editor.workspace_trust)?;
+            let lang_loader = helix_core::config::user_lang_loader()?;
             self.editor.syn_loader.store(Arc::new(lang_loader));
             Self::load_configured_theme(
                 &mut self.editor,
@@ -649,6 +641,9 @@ impl Application {
 
         self.editor
             .set_doc_path(doc_save_event.doc_id, &doc_save_event.path);
+        if let Some(doc) = self.editor.document(doc_save_event.doc_id) {
+            crate::handlers::hot::saved(doc);
+        }
         // TODO: fix being overwritten by lsp
         self.editor.set_status(format!(
             "'{}' written, {lines}L {size}",

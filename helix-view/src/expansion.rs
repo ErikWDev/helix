@@ -4,6 +4,8 @@ use helix_core::command_line::{ExpansionKind, Token, TokenKind, Tokenizer};
 
 use anyhow::{anyhow, bail, ensure, Result};
 
+use helix_stdx::shell::ShellKind;
+
 use crate::Editor;
 
 /// Variables that can be expanded in the command mode (`:`) via the expansion syntax.
@@ -16,6 +18,7 @@ use crate::Editor;
 // * Add an item to the `VARIANTS` constant - this enables completion.
 // * Add a branch in `Variable::as_str`, converting the name from TitleCase to snake_case.
 // * Add a branch in `Variable::from_name` with the reverse association.
+// * Optionally add a single-letter alias in `Variable::short_name`.
 // * Add a branch in the `expand_variable` function to read the value from the editor.
 // * Add the new variable to the documentation in `book/src/command-line.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +84,70 @@ impl Variable {
         }
     }
 
+    /// Single-letter alias usable as `%f` or `%{f}`.
+    pub const fn short_name(&self) -> char {
+        match self {
+            Self::CursorLine => 'l',
+            Self::CursorColumn => 'c',
+            Self::BufferName => 'b',
+            Self::FilePathAbsolute => 'f',
+            Self::LineEnding => 'n',
+            Self::CurrentWorkingDirectory => 'd',
+            Self::WorkspaceDirectory => 'w',
+            Self::Language => 't',
+            Self::Selection => 's',
+            Self::SelectionLineStart => 'S',
+            Self::SelectionLineEnd => 'E',
+        }
+    }
+
+    /// A one-line description of the variable's value, used in the command line's help text.
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::CursorLine => "line number of the primary cursor (1-based)",
+            Self::CursorColumn => "column of the primary cursor (1-based)",
+            Self::BufferName => "display name of the current buffer",
+            Self::FilePathAbsolute => "absolute path of the current buffer",
+            Self::LineEnding => "the buffer's line ending",
+            Self::CurrentWorkingDirectory => "current working directory",
+            Self::WorkspaceDirectory => "workspace root directory",
+            Self::Language => "the buffer's language name",
+            Self::Selection => "contents of the primary selection",
+            Self::SelectionLineStart => "first line of the primary selection (1-based)",
+            Self::SelectionLineEnd => "last line of the primary selection (1-based)",
+        }
+    }
+
+    /// Renders the table of all expansions for the command line's help text.
+    pub fn expansion_table() -> String {
+        use std::fmt::Write;
+        let mut out = String::from(
+            "\nExpansions: %<kind>{..}, e.g. %sh{cmd}; %% is a literal %,\n             a lone % is the file path. %u{25CF} is a unicode character.\n",
+        );
+        out.push_str("  %sh{cmd}  shell command output\n");
+        out.push_str("  %reg{r}   register contents\n");
+        out.push_str("  %q{name}  variable, quoted for the shell; %q is the quoted selection\n");
+        for var in Self::VARIANTS {
+            writeln!(
+                out,
+                "  %{short}  %{name:<22} {description}",
+                short = var.short_name(),
+                name = var.as_str(),
+                description = var.description(),
+            )
+            .unwrap();
+        }
+        out
+    }
+
     pub fn from_name(s: &str) -> Option<Self> {
+        let mut chars = s.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return Self::VARIANTS
+                .iter()
+                .copied()
+                .find(|var| var.short_name() == c);
+        }
         match s {
             "cursor_line" => Some(Self::CursorLine),
             "cursor_column" => Some(Self::CursorColumn),
@@ -107,11 +173,24 @@ pub fn expand<'a>(editor: &Editor, token: Token<'a>) -> Result<Cow<'a, str>> {
     // Note: see the `TokenKind` documentation for more details on how each branch should expand.
     match token.kind {
         TokenKind::Unquoted | TokenKind::Quoted(_) => Ok(token.content),
+        // A bare `%q` is the shell-quoted selection.
+        TokenKind::Expansion(ExpansionKind::Variable) if token.content == "q" => Ok(Cow::Owned(
+            shell_quote(editor, &expand_variable(editor, Variable::Selection)?),
+        )),
         TokenKind::Expansion(ExpansionKind::Variable) => {
             let var = Variable::from_name(&token.content)
                 .ok_or_else(|| anyhow!("unknown variable '{}'", token.content))?;
 
             expand_variable(editor, var)
+        }
+        TokenKind::Expansion(ExpansionKind::Quote) => {
+            let var = Variable::from_name(&token.content)
+                .ok_or_else(|| anyhow!("unknown variable '{}'", token.content))?;
+
+            Ok(Cow::Owned(shell_quote(
+                editor,
+                &expand_variable(editor, var)?,
+            )))
         }
         TokenKind::Expansion(ExpansionKind::Unicode) => {
             if let Some(ch) = u32::from_str_radix(token.content.as_ref(), 16)
@@ -136,6 +215,25 @@ pub fn expand<'a>(editor: &Editor, token: Token<'a>) -> Result<Cow<'a, str>> {
     }
 }
 
+/// Quote a string as a single argument for the configured shell.
+fn shell_quote(editor: &Editor, s: &str) -> String {
+    let config = editor.config();
+    let program = config.shell.first().map_or("sh", String::as_str);
+    ShellKind::detect(program).quote(s)
+}
+
+/// The expansion help appended to the help text of shell commands (`:sh`, `/`, pipes, `%sh{}`).
+///
+/// `doc` is the command's own description, if any.
+pub fn shell_command_doc(doc: &str) -> String {
+    let mut out = String::new();
+    if !doc.is_empty() {
+        out.push_str(doc);
+    }
+    out.push_str(&Variable::expansion_table());
+    out
+}
+
 /// Expand a shell command.
 pub fn expand_shell<'a>(editor: &Editor, content: Cow<'a, str>) -> Result<Cow<'a, str>> {
     use std::process::{Command, Stdio};
@@ -146,12 +244,30 @@ pub fn expand_shell<'a>(editor: &Editor, content: Cow<'a, str>) -> Result<Cow<'a
     let config = editor.config();
     let shell = &config.shell;
     let mut process = Command::new(&shell[0]);
-    process
-        .args(&shell[1..])
-        .arg(content.as_ref())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    process.args(&shell[1..]);
+    match ShellKind::detect(&shell[0]).verbatim_command(&content) {
+        #[cfg(windows)]
+        Some(command) => {
+            use std::os::windows::process::CommandExt;
+            process.raw_arg(command)
+        }
+        _ => process.arg(content.as_ref()),
+    }
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    // Run the shell without a controlling terminal so that an interactive shell can't take the
+    // terminal away from Helix. See `shell_impl_async` in helix-term.
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+
+        process.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
 
     // TODO: there is no protection here against a shell command taking a long time.
     // Ideally you should be able to hit `<ret>` in command mode and then be able to
@@ -216,6 +332,14 @@ fn expand_inner<'a>(editor: &Editor, content: Cow<'a, str>) -> Result<Cow<'a, st
             // Otherwise interpret the percent as an expansion. Push up to (but not
             // including) the percent token.
             escaped.push_str(&content[start..idx]);
+            // A lone percent within quotes, like `"%"`, is the file path rather than the start
+            // of a `%"..."` expansion.
+            let quote = content[idx + 1..].chars().next();
+            if matches!(quote, Some('"' | '\'')) && content[..idx].ends_with(quote.unwrap()) {
+                escaped.push_str(&expand_variable(editor, Variable::FilePathAbsolute)?);
+                start = idx + 1;
+                continue;
+            }
             // Then parse the expansion,
             let mut tokenizer = Tokenizer::new(&content[idx..], true);
             let token = tokenizer

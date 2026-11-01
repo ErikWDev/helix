@@ -237,14 +237,14 @@ fn diag_picker(
         }
     }
 
-    // sort global diagnostics by severity and then by source. The sort is stable, so
-    // diagnostics are otherwise kept grouped by file in their original order.
+    // sort by severity, then by source, then by location
     flat_diag.sort_by(|a, b| {
-        let severity =
-            |d: &PickerDiagnostic| d.diag.severity.unwrap_or(lsp::DiagnosticSeverity::HINT);
-        severity(a)
-            .cmp(&severity(b))
+        a.diag
+            .severity
+            .unwrap_or(lsp::DiagnosticSeverity::HINT)
+            .cmp(&b.diag.severity.unwrap_or(lsp::DiagnosticSeverity::HINT))
             .then_with(|| a.diag.source.cmp(&b.diag.source))
+            .then_with(|| a.diag.range.start.cmp(&b.diag.range.start))
     });
 
     let styles = DiagnosticStyles {

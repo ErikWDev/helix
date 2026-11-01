@@ -16,7 +16,7 @@ use helix_event::TaskController;
 use helix_lsp::util::lsp_pos_to_pos;
 use helix_stdx::faccess::{copy_metadata, readonly};
 use helix_vcs::{DiffHandle, DiffProviderRegistry};
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 use thiserror;
 
 use ::parking_lot::Mutex;
@@ -160,12 +160,7 @@ pub struct Document {
     pub inlay_hints_oudated: bool,
 
     path: Option<PathBuf>,
-    relative_path: OnceCell<Option<PathBuf>>,
-    /// Lazily-computed workspace root for this document (the ancestor that contains a `.git` /
-    /// `.svn` / `.jj` / `.helix`). Avoids per-call `find_workspace_in` ancestor walks for hot
-    /// consumers like the statusline trust indicator, LSP launch, and DAP launch. Taken in
-    /// `set_path` so save-as recomputes.
-    workspace_root: OnceCell<PathBuf>,
+    relative_path: OnceLock<Option<PathBuf>>,
     encoding: &'static encoding::Encoding,
     has_bom: bool,
 
@@ -734,8 +729,7 @@ impl Document {
             id: DocumentId::default(),
             active_snippet: None,
             path: None,
-            relative_path: OnceCell::new(),
-            workspace_root: OnceCell::new(),
+            relative_path: OnceLock::new(),
             encoding,
             has_bom,
             text,
@@ -1283,7 +1277,6 @@ impl Document {
         &mut self,
         view: &mut View,
         provider_registry: &DiffProviderRegistry,
-        trust_full: bool,
     ) -> Result<(), Error> {
         let encoding = self.encoding;
         let path = match self.path() {
@@ -1310,12 +1303,13 @@ impl Document {
         self.pickup_last_saved_time();
         self.detect_indent_and_line_ending();
 
-        match provider_registry.get_diff_base(&path, trust_full) {
+        match provider_registry.get_diff_base(&path) {
             Some(diff_base) => self.set_diff_base(diff_base),
             None => self.diff_handle = None,
         }
 
-        self.version_control_head = provider_registry.get_current_head_name(&path, trust_full);
+        self.version_control_head = provider_registry.get_current_head_name(&path);
+        helix_event::dispatch(crate::events::DocumentDidReload { doc: self });
 
         Ok(())
     }
@@ -1344,8 +1338,6 @@ impl Document {
         // `take` to remove any prior relative path that may have existed.
         // This will get set in `relative_path()`.
         self.relative_path.take();
-        // Same story: invalidate so the next workspace_root() recomputes against the new path.
-        self.workspace_root.take();
 
         // if parent doesn't exist we still want to open the document
         // and error out when document is saved
@@ -1979,12 +1971,6 @@ impl Document {
         self.language_servers().any(|l| l.id() == id)
     }
 
-    pub fn servers_to_load(&self) -> bool {
-        self.language_config()
-            .map(|lang| !lang.language_servers.is_empty() || lang.debugger.is_some())
-            .unwrap_or(false)
-    }
-
     pub fn diff_handle(&self) -> Option<&DiffHandle> {
         self.diff_handle.as_ref()
     }
@@ -2114,20 +2100,6 @@ impl Document {
                     .map(|path| helix_stdx::path::get_relative_path(path).to_path_buf())
             })
             .as_deref()
-    }
-
-    /// The workspace root for this document — the nearest ancestor that contains a `.git`, `.svn`,
-    /// `.jj`, or `.helix`. Falls back to the current working directory's workspace when the
-    /// document has no path (scratch buffers). Lazily memoised on first call.
-    pub fn workspace_root(&self) -> &Path {
-        self.workspace_root
-            .get_or_init(|| match self.path.as_deref() {
-                Some(p) => p
-                    .parent()
-                    .map(|dir| helix_loader::find_workspace_in(dir).0)
-                    .unwrap_or_else(|| helix_loader::find_workspace().0),
-                None => helix_loader::find_workspace().0,
-            })
     }
 
     pub fn display_name(&self) -> Cow<'_, str> {

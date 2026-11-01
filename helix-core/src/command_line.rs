@@ -32,7 +32,19 @@ use std::{borrow::Cow, collections::HashMap, error::Error, fmt, ops, slice, vec}
 /// The third tuple member describes whether the command part is finished. When this boolean is
 /// true the completion code for the command line should complete command names, otherwise
 /// command arguments.
+///
+/// A line starting with `/` is shorthand for a shell command: `/ls -la` splits into the command
+/// `/` and the arguments `ls -la`, without needing a space after the slash.
 pub fn split(line: &str) -> (&str, &str, bool) {
+    if let Some(rest) = line.strip_prefix('/') {
+        return (&line[..1], rest, false);
+    }
+
+    split_words(line)
+}
+
+/// Like [split] but without the `/` shorthand: splits on the first space or tab only.
+pub fn split_words(line: &str) -> (&str, &str, bool) {
     const SEPARATOR_PATTERN: [char; 2] = [' ', '\t'];
 
     let (command, rest) = line.split_once(SEPARATOR_PATTERN).unwrap_or((line, ""));
@@ -134,6 +146,11 @@ pub struct Signature {
     ///
     /// See the `Flag` struct for more info.
     pub flags: &'static [Flag],
+    /// Whether arguments are passed to the command as written, without evaluating expansions.
+    ///
+    /// For example `:set-run-command cargo run %f` stores `%f` itself, to be expanded only
+    /// when the command is run.
+    pub literal: bool,
     /// Do not set this field. Use `..Signature::DEFAULT` to construct a `Signature` instead.
     // This field allows adding new fields later with minimal code changes. This works like a
     // `#[non_exhaustive]` annotation except that it supports the `..Signature::DEFAULT`
@@ -148,6 +165,7 @@ impl Signature {
         positionals: (0, None),
         raw_after: None,
         flags: &[],
+        literal: false,
         _dummy: (),
     };
 
@@ -257,11 +275,20 @@ pub enum ExpansionKind {
     ///
     /// For example `%reg{a}`.
     Register,
+    /// Expand a variable and quote it for a POSIX shell.
+    ///
+    /// For example `%q{file_path_absolute}` or `%q{f}`.
+    Quote,
 }
 
 impl ExpansionKind {
-    pub const VARIANTS: &'static [Self] =
-        &[Self::Variable, Self::Unicode, Self::Shell, Self::Register];
+    pub const VARIANTS: &'static [Self] = &[
+        Self::Variable,
+        Self::Unicode,
+        Self::Shell,
+        Self::Register,
+        Self::Quote,
+    ];
 
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -269,6 +296,7 @@ impl ExpansionKind {
             Self::Unicode => "u",
             Self::Shell => "sh",
             Self::Register => "reg",
+            Self::Quote => "q",
         }
     }
 
@@ -278,6 +306,7 @@ impl ExpansionKind {
             "u" => Some(Self::Unicode),
             "sh" => Some(Self::Shell),
             "reg" => Some(Self::Register),
+            "q" => Some(Self::Quote),
             _ => None,
         }
     }
@@ -543,9 +572,29 @@ impl<'a> Tokenizer<'a> {
         let kind_start = self.pos;
         self.pos += self.input[self.pos..]
             .bytes()
-            .take_while(|b| b.is_ascii_lowercase())
+            .take_while(|b| b.is_ascii_alphabetic())
             .count();
         let kind = &self.input[kind_start..self.pos];
+
+        // Without a delimiter, a single letter is a short variable alias, for example `%f` for
+        // `%{file_path_absolute}`, and a lone `%` is the file path too. This is only done when
+        // validating so that completion of expansion kinds (`%s` -> `%sh{`) keeps working while
+        // typing.
+        let delimited = matches!(
+            self.byte(),
+            Some(b'(' | b'[' | b'{' | b'<' | b'\'' | b'\"' | b'|')
+        );
+        if self.validate
+            && !delimited
+            && (kind.len() == 1 || kind.is_empty() && self.byte() != Some(b'%'))
+        {
+            return Some(Ok(Token {
+                kind: TokenKind::Expansion(ExpansionKind::Variable),
+                content_start: kind_start,
+                content: Cow::Borrowed(if kind.is_empty() { "f" } else { kind }),
+                is_terminated: true,
+            }));
+        }
 
         let (open, close) = match self.byte() {
             // We support a couple of hard-coded chars only to make sure we can provide more
@@ -1090,6 +1139,17 @@ mod test {
     }
 
     #[test]
+    fn split_slash_shorthand() {
+        assert_eq!(split("/ls -la"), ("/", "ls -la", false));
+        assert_eq!(split("/"), ("/", "", false));
+        assert_eq!(split("sh ls"), ("sh", "ls", false));
+        assert_eq!(
+            split_words("/usr/bin/ls -la"),
+            ("/usr/bin/ls", "-la", false)
+        );
+    }
+
+    #[test]
     fn tokenize_percent() {
         // Pair delimiters:
         assert_tokens(r#"echo %{hello world}"#, &["echo", "hello world"]);
@@ -1125,6 +1185,12 @@ mod test {
             r#"echo %sh{echo "%{cursor_line}"}"#,
             &["echo", r#"echo "%{cursor_line}""#],
         );
+        // Short variable aliases:
+        assert_tokens(r#"echo %f %S:%E"#, &["echo", "f", "S", ":%E"]);
+        assert_tokens(r#"echo %b.bak"#, &["echo", "b", ".bak"]);
+        // A lone percent is the file path:
+        assert_tokens(r#"echo % %.o"#, &["echo", "f", "f", ".o"]);
+        assert_tokens(r#"echo %"#, &["echo", "f"]);
         // Completion should provide variable names here. (Unbalanced nesting)
         assert_incomplete_tokens(r#"echo %sh{echo "%{c"#, &["echo", r#"echo "%{c"#]);
         assert_incomplete_tokens(r#"echo %{hello {{} world}"#, &["echo", "hello {{} world}"]);

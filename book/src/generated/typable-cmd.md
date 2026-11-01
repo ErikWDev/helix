@@ -1,5 +1,6 @@
 | Name | Description |
 | --- | --- |
+| `:hot` | Toggle unsaved-buffer hot compilation. Default socket: out/hot-edit.sock. Use :hot <socket> to enable a specific socket, :hot off to disable, or :hot status to inspect the connection. |
 | `:exit`, `:x`, `:xit` | Write changes to disk if the buffer is modified and then quit. Accepts an optional path (:exit some/path.txt). |
 | `:exit!`, `:x!`, `:xit!` | Force write changes to disk, creating necessary subdirectories, if the buffer is modified and then quit. Accepts an optional path (:exit! some/path.txt). |
 | `:quit`, `:q` | Close the current view. |
@@ -86,7 +87,9 @@
 | `:append-output` | Run shell command, appending output after each selection. |
 | `:pipe`, `:\|` | Pipe each selection to the shell command. |
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
-| `:run-shell-command`, `:sh`, `:!` | Run a shell command |
+| `:run-shell-command`, `:sh`, `:!`, `:/` | Run a shell command. `%` expansions (like `%f` for the file path) are replaced before running. |
+| `:set-run-command`, `:sr` | Set the shell command that `:run` uses to compile and run the current project, for this session. Expansions like `%f` are evaluated when it runs. Without arguments, edit the current one; `--clear` goes back to editor.run-commands. |
+| `:run`, `:cr`, `:compile-and-run` | Compile and run the current project with the command from `:set-run-command`, or from editor.run-commands for the file's extension or language. |
 | `:reset-diff-change`, `:diffget`, `:diffg` | Reset the diff change at the cursor position. |
 | `:clear-register` | Clear given register. If no argument is provided, clear all registers. |
 | `:set-register` | Set contents of the given register. |
@@ -97,6 +100,3 @@
 | `:read`, `:r` | Load a file into buffer |
 | `:echo` | Prints the given arguments to the statusline. |
 | `:noop` | Does nothing. |
-| `:workspace-trust` | Allow language servers and local config for the current workspace. |
-| `:workspace-untrust` | Revoke the current workspace's trust grant or exclusion. |
-| `:workspace-exclude` | Mark the current workspace as never-prompt. Never prompts for trust again. |

@@ -15,7 +15,6 @@ use crate::{
     Document, DocumentId, View, ViewId,
 };
 use helix_event::dispatch;
-use helix_loader::workspace_trust::{ImplicitTrustLevel, TrustQuery, WorkspaceTrust};
 use helix_vcs::DiffProviderRegistry;
 
 use futures_util::stream::select_all::SelectAll;
@@ -304,6 +303,10 @@ pub struct Config {
     pub mouse_yank_register: char,
     /// Shell to use for shell commands. Defaults to ["cmd", "/C"] on Windows and ["sh", "-c"] otherwise.
     pub shell: Vec<String>,
+    /// Shell commands that compile and run the current project, for `:run`. Keyed by the
+    /// focused file's extension (`rs`, `md`) or its language name (`rust`). Expansions like `%f`
+    /// are evaluated when the command runs.
+    pub run_commands: HashMap<String, String>,
     /// Line number mode.
     pub line_number: LineNumber,
     /// Highlight the lines cursors are currently on. Defaults to false.
@@ -432,67 +435,6 @@ pub struct Config {
     /// Whether to enable Kitty Keyboard Protocol
     pub kitty_keyboard_protocol: KittyKeyboardProtocolConfig,
     pub buffer_picker: BufferPickerConfig,
-    /// Workspace-trust configuration.
-    pub workspace_trust: WorkspaceTrustConfig,
-}
-
-/// User-facing configuration for `[editor.workspace-trust]`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
-pub struct WorkspaceTrustConfig {
-    /// What to trust implicitly without an explicit grant. See [`ImplicitTrustLevelConfig`].
-    pub level: ImplicitTrustLevelConfig,
-    /// Whether opening a file in an untrusted workspace surfaces the trust modal. The statusline
-    /// `[⚠]` indicator is always shown either way; disabling the prompt is for users who would
-    /// rather act explicitly via `:workspace-trust` than be interrupted. Defaults to `true`.
-    pub prompt: bool,
-    /// Glob patterns whose matching workspaces are implicitly trusted.
-    pub trusted: Vec<String>,
-}
-
-impl Default for WorkspaceTrustConfig {
-    fn default() -> Self {
-        Self {
-            level: ImplicitTrustLevelConfig::default(),
-            prompt: true,
-            trusted: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, Clone, Copy)]
-#[serde(rename_all = "kebab-case")]
-pub enum ImplicitTrustLevelConfig {
-    /// Don't trust anything implicitly — prompt for every new workspace.
-    None,
-    /// Trust Helix-launched server processes (LSP and DAP) implicitly. Workspace-local config and
-    /// git full-trust still require explicit `:workspace-trust`. This is the default — language
-    /// servers are configured globally, so auto-starting them in fresh workspaces matches user
-    /// expectations while the workspace-controlled `.helix/` config still requires opt-in.
-    #[default]
-    Servers,
-    /// Trust everything implicitly. Explicit excludes still win.
-    Insecure,
-}
-
-impl From<ImplicitTrustLevelConfig> for ImplicitTrustLevel {
-    fn from(v: ImplicitTrustLevelConfig) -> Self {
-        match v {
-            ImplicitTrustLevelConfig::None => ImplicitTrustLevel::None,
-            ImplicitTrustLevelConfig::Servers => ImplicitTrustLevel::Servers,
-            ImplicitTrustLevelConfig::Insecure => ImplicitTrustLevel::Insecure,
-        }
-    }
-}
-
-impl From<&WorkspaceTrustConfig> for helix_loader::workspace_trust::Config {
-    fn from(v: &WorkspaceTrustConfig) -> Self {
-        Self {
-            level: v.level.into(),
-            prompt: v.prompt,
-            trusted_globs: helix_loader::workspace_trust::build_trusted_globs(&v.trusted),
-        }
-    }
 }
 
 impl Config {
@@ -1184,6 +1126,7 @@ impl Default for Config {
             } else {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
+            run_commands: HashMap::new(),
             line_number: LineNumber::Absolute,
             cursorline: false,
             cursorcolumn: false,
@@ -1239,7 +1182,6 @@ impl Default for Config {
             rainbow_brackets: false,
             kitty_keyboard_protocol: Default::default(),
             buffer_picker: BufferPickerConfig::default(),
-            workspace_trust: WorkspaceTrustConfig::default(),
         }
     }
 }
@@ -1342,7 +1284,9 @@ pub struct Editor {
 
     pub mouse_down_range: Option<Range>,
     pub cursor_cache: CursorCache,
-    pub workspace_trust: WorkspaceTrust,
+    /// The run command set for this session with `:set-run-command`. It takes precedence over
+    /// `editor.run-commands`.
+    pub run_command: Option<String>,
 }
 
 pub type Motion = Box<dyn Fn(&mut Editor)>;
@@ -1416,7 +1360,6 @@ impl Editor {
         syn_loader: Arc<ArcSwap<syntax::Loader>>,
         config: Arc<dyn DynAccess<Config>>,
         handlers: Handlers,
-        workspace_trust: WorkspaceTrust,
     ) -> Self {
         let language_servers = helix_lsp::Registry::new(syn_loader.clone());
         let conf = config.load();
@@ -1466,8 +1409,8 @@ impl Editor {
             handlers,
             mouse_down_range: None,
             cursor_cache: CursorCache::default(),
+            run_command: None,
             dir_stack: VecDeque::with_capacity(DIR_STACK_CAP),
-            workspace_trust,
         }
     }
 
@@ -1624,6 +1567,48 @@ impl Editor {
     }
 
     /// Refreshes the language server for a given document
+    /// Remove the diagnostics published by the given language server instances, from the
+    /// workspace-wide store and from open documents.
+    ///
+    /// Used when a server instance goes away (`:lsp-restart`, `:lsp-stop`) or stops serving a
+    /// document (language change): it can no longer update or retract its diagnostics itself, so
+    /// they would otherwise linger. With `only_uri` set, only that document is affected; use
+    /// `None` when the instances are gone for every document.
+    pub fn clear_diagnostics_for_language_servers(
+        &mut self,
+        ids: &[LanguageServerId],
+        only_uri: Option<&helix_core::Uri>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let is_stale = |provider: &DiagnosticProvider| {
+            provider
+                .language_server_id()
+                .is_some_and(|id| ids.contains(&id))
+        };
+
+        for (uri, mut diagnostics) in std::mem::take(&mut self.diagnostics) {
+            if only_uri.is_some_and(|only| only != &uri) {
+                self.diagnostics.insert(uri, diagnostics);
+                continue;
+            }
+            diagnostics.retain(|(_, provider)| !is_stale(provider));
+            if !diagnostics.is_empty() {
+                self.diagnostics.insert(uri, diagnostics);
+            }
+        }
+
+        for doc in self.documents.values_mut() {
+            if only_uri.is_some_and(|only| doc.uri().as_ref() != Some(only)) {
+                continue;
+            }
+            for id in ids {
+                doc.clear_diagnostics_for_language_server(*id);
+            }
+        }
+    }
+
     pub fn refresh_language_servers(&mut self, doc_id: DocumentId) {
         self.launch_language_servers(doc_id)
     }
@@ -1774,6 +1759,28 @@ impl Editor {
         Ok(())
     }
 
+    /// The command `:run` executes for the focused document, unexpanded, along with where it
+    /// came from: the session's `:set-run-command` or the `editor.run-commands` key that matched.
+    pub fn run_command(&self) -> Option<(String, String)> {
+        if let Some(command) = &self.run_command {
+            return Some((command.clone(), "set-run-command".to_string()));
+        }
+        let config = self.config();
+        let doc = doc!(self);
+        let extension = doc
+            .path()
+            .and_then(|path| path.extension())
+            .map(|ext| ext.to_string_lossy().into_owned());
+        let keys = [extension, doc.language_name().map(str::to_owned)];
+        keys.into_iter().flatten().find_map(|key| {
+            let command = config
+                .run_commands
+                .get(&key)
+                .or_else(|| config.run_commands.get(&format!(".{key}")))?;
+            Some((command.clone(), format!("editor.run-commands.{key}")))
+        })
+    }
+
     pub fn set_doc_path(&mut self, doc_id: DocumentId, path: &Path) {
         let doc = doc_mut!(self, &doc_id);
         let old_path = doc.path();
@@ -1828,12 +1835,6 @@ impl Editor {
         let config = doc.config.load();
         let root_dirs = &config.workspace_lsp_roots;
 
-        let workspace = doc.workspace_root();
-        let trust = self.workspace_trust.query(workspace, TrustQuery::Lsp);
-        if !trust.is_trusted() {
-            return;
-        }
-
         // store only successfully started language servers
         let language_servers = lang.as_ref().map_or_else(HashMap::default, |language| {
             self.language_servers
@@ -1867,14 +1868,20 @@ impl Editor {
         let language_id = doc.language_id().map(ToOwned::to_owned).unwrap_or_default();
 
         // only spawn new language servers if the servers aren't the same
-        let doc_language_servers_not_in_registry =
-            doc.language_servers.iter().filter(|(name, doc_ls)| {
+        let stale_servers: Vec<_> = doc
+            .language_servers
+            .iter()
+            .filter(|(name, doc_ls)| {
                 language_servers
                     .get(*name)
                     .is_none_or(|ls| ls.id() != doc_ls.id())
-            });
+            })
+            .map(|(_, language_server)| language_server.clone())
+            .collect();
+        let stale_ids: Vec<LanguageServerId> =
+            stale_servers.iter().map(|server| server.id()).collect();
 
-        for (_, language_server) in doc_language_servers_not_in_registry {
+        for language_server in &stale_servers {
             language_server.text_document_did_close(doc.identifier());
         }
 
@@ -1894,7 +1901,12 @@ impl Editor {
             );
         }
 
+        let uri = doc.uri();
         doc.language_servers = language_servers;
+
+        // The closed instances can no longer retract the diagnostics they published for this
+        // document, so drop them.
+        self.clear_diagnostics_for_language_servers(&stale_ids, uri.as_ref());
     }
 
     fn _refresh(&mut self) {
@@ -2118,16 +2130,10 @@ impl Editor {
                 Editor::doc_diagnostics(&self.language_servers, &self.diagnostics, &doc);
             doc.replace_diagnostics(diagnostics, &[], None);
 
-            let trust_full = self
-                .workspace_trust
-                .query(doc.workspace_root(), TrustQuery::Git)
-                .is_trusted();
-            if let Some(diff_base) = self.diff_providers.get_diff_base(&path, trust_full) {
+            if let Some(diff_base) = self.diff_providers.get_diff_base(&path) {
                 doc.set_diff_base(diff_base);
             }
-            doc.set_version_control_head(
-                self.diff_providers.get_current_head_name(&path, trust_full),
-            );
+            doc.set_version_control_head(self.diff_providers.get_current_head_name(&path));
 
             let id = self.new_document(doc);
             self.launch_language_servers(id);

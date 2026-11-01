@@ -23,7 +23,7 @@
 - [`[editor.smart-tab]` Section](#editorsmart-tab-section)
 - [`[editor.inline-diagnostics]` Section](#editorinline-diagnostics-section)
 - [`[editor.word-completion]` Section](#editorword-completion-section)
-- [`[editor.workspace-trust]` Section](#editorworkspace-trust-section)
+- [`[editor.run-commands]` Section](#editorrun-commands-section)
 
 ### `[editor]` Section
 
@@ -538,31 +538,21 @@ enable = true
 trigger-length = 4
 ```
 
-### `[editor.workspace-trust]` Section
+### `[editor.run-commands]` Section
 
-Controls implicit workspace trust. See the [workspace
-trust](./workspace-trust.md) chapter for the full feature.
+Shell commands that compile and run the current project, used by `:run` (`:cr`), which is
+bound to `#` and `F5` in normal mode. The command is picked by the focused file's extension
+or, failing that, its language name. Expansions like `%f` (the file path, also written as a
+lone `%`) are evaluated when the command runs. See [command line](./command-line.md#expansions).
 
-| Key       | Description                                                              | Default     |
-| ---       | ---                                                                      | ---         |
-| `level`   | The default level of trust for every workspace.                         | `"servers"` |
-| `prompt`  | Whether to show a modal when opening a file in an untrusted workspace.   | `true`      |
-| `trusted` | Glob patterns whose matching workspaces are trusted without a grant.     | `[]`        |
-
-Example:
+`:set-run-command` (`:sr`) overrides this for the rest of the session: `:sr make -j8` sets
+the command, `:sr` alone opens it for editing, and `:sr --clear` goes back to this section.
 
 ```toml
-[editor.workspace-trust]
-# Even if `false`, the statusline `[⚠]` indicator is still shown.
-prompt = false
-
-# "none":     prompt for every workspace.
-# "servers":  trust LSP and DAP launches but still gate local config and git;
-#             .helix/config.toml, .helix/languages.toml, etc. need :workspace-trust.
-# "insecure": trust everything (discouraged).
-level = "servers"
-
-# Discouraged: skips .helix/ change detection and trusts anything that lands
-# under a matching path. `~` and environment variables are expanded.
-trusted = ["~/src/github.com/me/*"]
+[editor.run-commands]
+rs = "cargo run"
+md = "md %f"
+py = "python3 %"
+# By language name instead of extension:
+javascript = "node %"
 ```
