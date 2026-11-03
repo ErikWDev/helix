@@ -556,3 +556,22 @@ py = "python3 %"
 # By language name instead of extension:
 javascript = "node %"
 ```
+
+#### The output buffer
+
+`:run` opens a buffer named after the command and appends the command's output as it arrives,
+so a long-running program can be followed live while its output stays searchable and yankable
+like any other text. Running the same command again reuses its buffer rather than leaving one
+behind per run, and `:run` from inside an output buffer repeats that buffer's command.
+
+Several commands can run at once, each with its own buffer. A command keeps running until it
+exits on its own, its buffer is closed, or it is killed:
+
+| Command | Effect |
+| --- | --- |
+| `:kill`, `:k` | Kill the command running in this buffer, keeping its output. Outside an output buffer, kill every running command. |
+| `:kill --all`, `-a` | Kill every running command, even from inside an output buffer. |
+
+Escape sequences are stripped from the output, and a carriage return that would overwrite a
+line in a terminal starts a new line instead. Nothing is written to disk unless the buffer is
+saved with `:w <path>`, and a command cannot read input: its stdin is empty.

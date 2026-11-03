@@ -1,5 +1,6 @@
 pub(crate) mod dap;
 pub(crate) mod lsp;
+pub(crate) mod output;
 pub(crate) mod syntax;
 pub(crate) mod typed;
 
@@ -3315,6 +3316,8 @@ fn buffer_picker(cx: &mut Context) {
     struct BufferMeta<'a> {
         id: DocumentId,
         path: Option<Cow<'a, Path>>,
+        /// The name of a buffer that has no path, such as a `:run` output buffer.
+        label: Option<String>,
         is_modified: bool,
         is_current: bool,
         focused_at: std::time::Instant,
@@ -3326,6 +3329,7 @@ fn buffer_picker(cx: &mut Context) {
             .path()
             .map(ToOwned::to_owned)
             .map(helix_stdx::path::get_relative_path),
+        label: doc.label().map(ToOwned::to_owned),
         is_modified: doc.is_modified(),
         is_current: doc.id() == current,
         focused_at: doc.focused_at,
@@ -3353,9 +3357,13 @@ fn buffer_picker(cx: &mut Context) {
             }
             flags.into()
         }),
-        PickerColumn::new("path", |meta: &BufferMeta, config: &PathStyleConfig| {
-            config.stylize(meta.path.as_deref(), None)
-        }),
+        PickerColumn::new(
+            "path",
+            |meta: &BufferMeta, config: &PathStyleConfig| match (&meta.path, &meta.label) {
+                (None, Some(label)) => label.clone().into(),
+                _ => config.stylize(meta.path.as_deref(), None),
+            },
+        ),
     ];
 
     let initial_cursor = if cx

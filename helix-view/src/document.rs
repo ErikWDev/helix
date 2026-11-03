@@ -209,6 +209,10 @@ pub struct Document {
 
     pub readonly: bool,
 
+    /// A name shown in place of `[scratch]` for a buffer that has no path, such as the buffer
+    /// `:run` streams a command's output into.
+    label: Option<Box<str>>,
+
     pub previous_diagnostic_ids: HashMap<LanguageServerId, String>,
 
     /// Annotations for LSP document color swatches
@@ -758,6 +762,7 @@ impl Document {
             version_control_head: None,
             focused_at: std::time::Instant::now(),
             readonly: false,
+            label: None,
             jump_labels: HashMap::new(),
             document_highlights: HashMap::new(),
             code_action_hints: HashSet::new(),
@@ -2103,8 +2108,22 @@ impl Document {
     }
 
     pub fn display_name(&self) -> Cow<'_, str> {
-        self.relative_path()
-            .map_or_else(|| SCRATCH_BUFFER_NAME.into(), |path| path.to_string_lossy())
+        self.relative_path().map_or_else(
+            || match &self.label {
+                Some(label) => Cow::Borrowed(&**label),
+                None => SCRATCH_BUFFER_NAME.into(),
+            },
+            |path| path.to_string_lossy(),
+        )
+    }
+
+    /// The name shown for this buffer instead of `[scratch]`, if it has one.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn set_label(&mut self, label: impl Into<Box<str>>) {
+        self.label = Some(label.into());
     }
 
     // transact(Fn) ?

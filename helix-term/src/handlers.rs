@@ -53,6 +53,7 @@ pub fn setup(config: Arc<ArcSwap<Config>>) -> Handlers {
         code_action_hint,
     };
 
+    crate::commands::output::register_hooks();
     helix_view::handlers::register_hooks(&handlers);
     completion::register_hooks(&handlers);
     signature_help::register_hooks(&handlers);

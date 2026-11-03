@@ -89,7 +89,8 @@
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!`, `:/` | Run a shell command. `%` expansions (like `%f` for the file path) are replaced before running. |
 | `:set-run-command`, `:sr` | Set the shell command that `:run` uses to compile and run the current project, for this session. Expansions like `%f` are evaluated when it runs. Without arguments, edit the current one; `--clear` goes back to editor.run-commands. |
-| `:run`, `:cr`, `:compile-and-run` | Compile and run the current project with the command from `:set-run-command`, or from editor.run-commands for the file's extension or language. |
+| `:run`, `:cr`, `:compile-and-run` | Compile and run the current project, streaming the output into a buffer. The command comes from `:set-run-command`, or from editor.run-commands for the file's extension or language. `:kill` stops it; closing the buffer stops it too. |
+| `:kill`, `:k` | Kill the command running in this buffer, keeping its output. Outside an output buffer, kill every running command. See `:run`. |
 | `:reset-diff-change`, `:diffget`, `:diffg` | Reset the diff change at the cursor position. |
 | `:clear-register` | Clear given register. If no argument is provided, clear all registers. |
 | `:set-register` | Set contents of the given register. |
