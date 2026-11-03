@@ -572,6 +572,15 @@ exits on its own, its buffer is closed, or it is killed:
 | `:kill`, `:k` | Kill the command running in this buffer, keeping its output. Outside an output buffer, kill every running command. |
 | `:kill --all`, `-a` | Kill every running command, even from inside an output buffer. |
 
+The buffer is highlighted as the `log` language, so levels like `ERROR` and `warn`, timestamps
+and quoted strings stand out. `editor.run-output-language` picks another language — `text` for
+no highlighting — and `:set-language` changes one buffer:
+
+```toml
+[editor]
+run-output-language = "log"
+```
+
 Escape sequences are stripped from the output, and a carriage return that would overwrite a
 line in a terminal starts a new line instead. Nothing is written to disk unless the buffer is
 saved with `:w <path>`, and a command cannot read input: its stdin is empty.

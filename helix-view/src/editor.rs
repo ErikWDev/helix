@@ -307,6 +307,9 @@ pub struct Config {
     /// focused file's extension (`rs`, `md`) or its language name (`rust`). Expansions like `%f`
     /// are evaluated when the command runs.
     pub run_commands: HashMap<String, String>,
+    /// Language to highlight `:run`'s output buffer with. Defaults to `log`. Set it to `text`
+    /// for no highlighting.
+    pub run_output_language: String,
     /// Line number mode.
     pub line_number: LineNumber,
     /// Highlight the lines cursors are currently on. Defaults to false.
@@ -1127,6 +1130,7 @@ impl Default for Config {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
             run_commands: HashMap::new(),
+            run_output_language: "log".to_owned(),
             line_number: LineNumber::Absolute,
             cursorline: false,
             cursorcolumn: false,

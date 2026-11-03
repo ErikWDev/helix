@@ -12,6 +12,7 @@ use helix_core::{Selection, Transaction};
 use helix_event::register_hook;
 use helix_stdx::shell::ShellKind;
 use helix_view::{
+    document::DEFAULT_LANGUAGE_NAME,
     editor::{Action, OutputProcess},
     events::DocumentDidClose,
     DocumentId, Editor, ViewId,
@@ -128,8 +129,25 @@ fn open_buffer(editor: &mut Editor, command: &str) -> DocumentId {
             }
             // A new buffer holds one empty line; drop it so the output starts on the first.
             clear(editor, doc_id);
+            set_language(editor, doc_id);
             doc_id
         }
+    }
+}
+
+/// Highlights the output buffer as `editor.run-output-language`, so levels and timestamps in a
+/// program's log stand out. The buffer has no path to detect a language from.
+fn set_language(editor: &mut Editor, doc_id: DocumentId) {
+    let language = editor.config().run_output_language.clone();
+    let loader = editor.syn_loader.load_full();
+    let Some(doc) = editor.document_mut(doc_id) else {
+        return;
+    };
+
+    if language.is_empty() || language == DEFAULT_LANGUAGE_NAME {
+        doc.set_language(None, &loader);
+    } else if let Err(err) = doc.set_language_by_language_id(&language, &loader) {
+        log::warn!("Cannot highlight the output buffer as {language}: {err}");
     }
 }
 

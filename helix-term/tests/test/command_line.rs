@@ -293,6 +293,8 @@ async fn run_output_buffer() -> anyhow::Result<()> {
                     // `:run` opens a buffer of its own, named after the command.
                     assert_eq!(doc.path(), None);
                     assert_eq!(doc.label(), Some("[run: echo streamed]"));
+                    // The buffer has no path, so the language comes from the config.
+                    assert_eq!(doc.language_name(), Some("log"));
                     assert!(app.editor.output_processes.contains_key(&doc.id()));
                 }),
             ),
