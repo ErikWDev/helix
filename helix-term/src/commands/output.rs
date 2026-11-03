@@ -107,6 +107,12 @@ pub fn register_hooks() {
 /// The buffer to stream into: the one a previous run of this command used if it is still open,
 /// cleared for reuse, or a fresh one.
 fn open_buffer(editor: &mut Editor, command: &str) -> DocumentId {
+    // A buffer can go away without this module hearing about it, which would leave an entry
+    // pointing at nothing to stream into.
+    editor
+        .output_processes
+        .retain(|&doc_id, _| editor.documents.contains_key(&doc_id));
+
     let existing = editor
         .output_processes
         .iter()

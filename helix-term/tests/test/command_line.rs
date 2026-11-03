@@ -279,6 +279,7 @@ async fn run_output_buffer() -> anyhow::Result<()> {
         .run_commands
         .insert("txt".to_string(), "echo streamed".to_string());
     let file = tempfile::Builder::new().suffix(".txt").tempfile()?;
+    let file_path = helix_stdx::path::canonicalize(file.path());
 
     test_key_sequences(
         &mut AppBuilder::new()
@@ -310,6 +311,29 @@ async fn run_output_buffer() -> anyhow::Result<()> {
                     assert!(text.contains("[exited with code 0]"), "{text:?}");
                     // Output arriving must not leave the buffer needing a `:bc!`.
                     assert!(!doc.is_modified());
+                }),
+            ),
+            (
+                // Switching away must not garbage collect the buffer as an empty scratch one:
+                // its output is worth coming back to.
+                Some(":buffer-previous<ret>"),
+                Some(&|app| {
+                    assert_eq!(helix_view::doc!(app.editor).path(), Some(file_path.as_path()));
+                    let output = app
+                        .editor
+                        .documents()
+                        .find(|doc| doc.label() == Some("[run: echo streamed]"))
+                        .expect("the output buffer is still open");
+                    assert!(output.text().to_string().starts_with("streamed\n"));
+                }),
+            ),
+            (
+                // And running again comes back to it rather than streaming nowhere.
+                Some(":run<ret>"),
+                Some(&|app| {
+                    let doc = helix_view::doc!(app.editor);
+                    assert_eq!(doc.label(), Some("[run: echo streamed]"));
+                    assert_eq!(app.editor.documents().count(), 2);
                 }),
             ),
         ],
