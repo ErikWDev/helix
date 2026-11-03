@@ -1613,6 +1613,9 @@ fn reload(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyh
             .file_event_handler
             .file_changed(path);
     }
+    // Reloading is also what one reaches for when the terminal has been left in a bad state by
+    // stray escape sequences, so repaint everything rather than only what changed.
+    request_full_redraw(cx);
     Ok(())
 }
 
@@ -1674,6 +1677,9 @@ fn reload_all(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
             }
         }
     }
+
+    // See the note in `reload`.
+    request_full_redraw(cx);
 
     Ok(())
 }
@@ -2924,12 +2930,9 @@ fn set_register(
     cx.editor.registers.write(register, vec![args[1].into()])
 }
 
-fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
-    if event != PromptEvent::Validate {
-        return Ok(());
-    }
-
-    let callback = Box::pin(async move {
+/// Queues a repaint of the whole terminal, as `:redraw` does.
+fn request_full_redraw(cx: &mut compositor::Context) {
+    cx.jobs.callback(async move {
         let call: job::Callback =
             job::Callback::EditorCompositor(Box::new(|_editor, compositor| {
                 compositor.need_full_redraw();
@@ -2937,8 +2940,14 @@ fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyh
 
         Ok(call)
     });
+}
 
-    cx.jobs.callback(callback);
+fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    request_full_redraw(cx);
 
     Ok(())
 }
@@ -3801,7 +3810,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "reload",
         aliases: &["rl"],
-        doc: "Discard changes and reload from the source file.",
+        doc: "Discard changes and reload from the source file. Also repaints the screen.",
         shell: false,
         fun: reload,
         completer: CommandCompleter::none(),
@@ -3813,7 +3822,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "reload-all",
         aliases: &["rla"],
-        doc: "Discard changes and reload all documents from the source files.",
+        doc: "Discard changes and reload all documents from the source files. Also repaints the screen.",
         shell: false,
         fun: reload_all,
         completer: CommandCompleter::none(),
