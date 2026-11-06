@@ -238,23 +238,106 @@ async fn run_command() -> anyhow::Result<()> {
         .editor
         .run_commands
         .insert("md".to_string(), "echo %l".to_string());
-    test_key_sequence(
+    test_key_sequences(
         &mut AppBuilder::new()
             .with_file(file.path(), None)
             .with_config(config)
             .build()?,
-        Some(":run<ret>"),
-        Some(&|app| {
-            assert_eq!(
-                app.editor.run_command(),
-                Some(("echo %l".to_string(), "editor.run-commands.md".to_string()))
-            );
-            let (status, _) = app.editor.get_status().unwrap();
-            assert!(status.ends_with(": echo 1"), "{status}");
-        }),
+        vec![
+            (
+                None,
+                Some(&|app| {
+                    assert_eq!(
+                        app.editor.run_command(),
+                        Some(("echo %l".to_string(), "editor.run-commands.md".to_string()))
+                    );
+                }),
+            ),
+            (
+                Some(":run<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.editor.get_status().unwrap();
+                    assert!(status.ends_with(": echo 1"), "{status}");
+                    // The expansions are evaluated when the command runs, not when it is set.
+                    let doc = helix_view::doc!(app.editor);
+                    assert_eq!(doc.label(), Some("[run: echo 1]"));
+                }),
+            ),
+        ],
         false,
     )
     .await?;
 
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_output_buffer() -> anyhow::Result<()> {
+    let mut config = test_config();
+    config
+        .editor
+        .run_commands
+        .insert("txt".to_string(), "echo streamed".to_string());
+    let file = tempfile::Builder::new().suffix(".txt").tempfile()?;
+    let file_path = helix_stdx::path::canonicalize(file.path());
+
+    test_key_sequences(
+        &mut AppBuilder::new()
+            .with_file(file.path(), None)
+            .with_config(config)
+            .build()?,
+        vec![
+            (
+                Some(":run<ret>"),
+                Some(&|app| {
+                    let doc = helix_view::doc!(app.editor);
+                    // `:run` opens a buffer of its own, named after the command.
+                    assert_eq!(doc.path(), None);
+                    assert_eq!(doc.label(), Some("[run: echo streamed]"));
+                    // The buffer has no path, so the language comes from the config.
+                    assert_eq!(doc.language_name(), Some("log"));
+                    assert!(app.editor.output_processes.contains_key(&doc.id()));
+                }),
+            ),
+            // Give the reader task a few turns of the event loop to append what it read.
+            (Some("<esc>"), None),
+            (Some("<esc>"), None),
+            (
+                Some("<esc>"),
+                Some(&|app| {
+                    let doc = helix_view::doc!(app.editor);
+                    let text = doc.text().to_string();
+                    assert!(text.starts_with("streamed\n"), "{text:?}");
+                    assert!(text.contains("[exited with code 0]"), "{text:?}");
+                    // Output arriving must not leave the buffer needing a `:bc!`.
+                    assert!(!doc.is_modified());
+                }),
+            ),
+            (
+                // Switching away must not garbage collect the buffer as an empty scratch one:
+                // its output is worth coming back to.
+                Some(":buffer-previous<ret>"),
+                Some(&|app| {
+                    assert_eq!(helix_view::doc!(app.editor).path(), Some(file_path.as_path()));
+                    let output = app
+                        .editor
+                        .documents()
+                        .find(|doc| doc.label() == Some("[run: echo streamed]"))
+                        .expect("the output buffer is still open");
+                    assert!(output.text().to_string().starts_with("streamed\n"));
+                }),
+            ),
+            (
+                // And running again comes back to it rather than streaming nowhere.
+                Some(":run<ret>"),
+                Some(&|app| {
+                    let doc = helix_view::doc!(app.editor);
+                    assert_eq!(doc.label(), Some("[run: echo streamed]"));
+                    assert_eq!(app.editor.documents().count(), 2);
+                }),
+            ),
+        ],
+        false,
+    )
+    .await
 }

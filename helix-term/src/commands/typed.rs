@@ -14,6 +14,8 @@ use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
 use helix_view::editor::{CloseError, ConfigEvent};
 use helix_view::expansion;
+
+use super::output;
 use serde_json::Value;
 use ui::completers::{self, Completer};
 
@@ -1611,6 +1613,9 @@ fn reload(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyh
             .file_event_handler
             .file_changed(path);
     }
+    // Reloading is also what one reaches for when the terminal has been left in a bad state by
+    // stray escape sequences, so repaint everything rather than only what changed.
+    request_full_redraw(cx);
     Ok(())
 }
 
@@ -1672,6 +1677,9 @@ fn reload_all(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
             }
         }
     }
+
+    // See the note in `reload`.
+    request_full_redraw(cx);
 
     Ok(())
 }
@@ -2772,12 +2780,53 @@ fn compile_and_run(
         return Ok(());
     }
 
-    let Some((command, _)) = cx.editor.run_command() else {
-        bail!("No run command for this file. Set one with `:sr <command>` or in [editor.run-commands]");
+    let doc_id = doc!(cx.editor).id();
+    let command = match cx.editor.output_processes.get(&doc_id) {
+        // Running from an output buffer repeats the command that buffer belongs to, so the
+        // edit-run-read loop doesn't have to leave it to run again.
+        Some(process) => process.command.clone(),
+        None => {
+            let Some((command, _)) = cx.editor.run_command() else {
+                bail!("No run command for this file. Set one with `:sr <command>` or in [editor.run-commands]");
+            };
+            expansion::expand(cx.editor, Token::expand(command))?.into_owned()
+        }
     };
-    let command = expansion::expand(cx.editor, Token::expand(command))?.into_owned();
+    output::stream_to_buffer(cx, command.clone())?;
     cx.editor.set_status(format!("Running: {command}"));
-    spawn_shell_command(cx, command.clone(), format!("Ran: {command}"));
+    Ok(())
+}
+
+fn kill_command(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    // Inside an output buffer, kill just that command; anywhere else there is nothing to single
+    // out, so kill every command that is still running.
+    let doc_id = doc!(cx.editor).id();
+    if !args.has_flag("all") {
+        if let Some(command) = output::running_command(cx.editor, doc_id).map(str::to_string) {
+            output::kill_process(cx.editor, doc_id);
+            cx.editor.set_status(format!("Killed: {command}"));
+            return Ok(());
+        }
+    }
+
+    let killed = output::kill_all(cx.editor);
+    match killed.as_slice() {
+        [] => bail!("No running commands"),
+        [command] => cx.editor.set_status(format!("Killed: {command}")),
+        commands => cx.editor.set_status(format!(
+            "Killed {} commands: {}",
+            commands.len(),
+            commands.join(", ")
+        )),
+    }
     Ok(())
 }
 
@@ -2881,12 +2930,9 @@ fn set_register(
     cx.editor.registers.write(register, vec![args[1].into()])
 }
 
-fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
-    if event != PromptEvent::Validate {
-        return Ok(());
-    }
-
-    let callback = Box::pin(async move {
+/// Queues a repaint of the whole terminal, as `:redraw` does.
+fn request_full_redraw(cx: &mut compositor::Context) {
+    cx.jobs.callback(async move {
         let call: job::Callback =
             job::Callback::EditorCompositor(Box::new(|_editor, compositor| {
                 compositor.need_full_redraw();
@@ -2894,8 +2940,14 @@ fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyh
 
         Ok(call)
     });
+}
 
-    cx.jobs.callback(callback);
+fn redraw(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    request_full_redraw(cx);
 
     Ok(())
 }
@@ -3758,7 +3810,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "reload",
         aliases: &["rl"],
-        doc: "Discard changes and reload from the source file.",
+        doc: "Discard changes and reload from the source file. Also repaints the screen.",
         shell: false,
         fun: reload,
         completer: CommandCompleter::none(),
@@ -3770,7 +3822,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "reload-all",
         aliases: &["rla"],
-        doc: "Discard changes and reload all documents from the source files.",
+        doc: "Discard changes and reload all documents from the source files. Also repaints the screen.",
         shell: false,
         fun: reload_all,
         completer: CommandCompleter::none(),
@@ -4184,12 +4236,30 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "run",
         aliases: &["cr", "compile-and-run"],
-        doc: "Compile and run the current project with the command from `:set-run-command`, or from editor.run-commands for the file's extension or language.",
+        doc: "Compile and run the current project, streaming the output into a buffer. The command comes from `:set-run-command`, or from editor.run-commands for the file's extension or language. `:kill` stops it; closing the buffer stops it too.",
         shell: false,
         fun: compile_and_run,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "kill",
+        aliases: &["k"],
+        doc: "Kill the command running in this buffer, keeping its output. Outside an output buffer, kill every running command. See `:run`.",
+        shell: false,
+        fun: kill_command,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            flags: &[Flag {
+                name: "all",
+                alias: Some('a'),
+                doc: "kill every running command, not just this buffer's",
+                ..Flag::DEFAULT
+            }],
             ..Signature::DEFAULT
         },
     },

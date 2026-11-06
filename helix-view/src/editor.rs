@@ -307,6 +307,9 @@ pub struct Config {
     /// focused file's extension (`rs`, `md`) or its language name (`rust`). Expansions like `%f`
     /// are evaluated when the command runs.
     pub run_commands: HashMap<String, String>,
+    /// Language to highlight `:run`'s output buffer with. Defaults to `log`. Set it to `text`
+    /// for no highlighting.
+    pub run_output_language: String,
     /// Line number mode.
     pub line_number: LineNumber,
     /// Highlight the lines cursors are currently on. Defaults to false.
@@ -1127,6 +1130,7 @@ impl Default for Config {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
             run_commands: HashMap::new(),
+            run_output_language: "log".to_owned(),
             line_number: LineNumber::Absolute,
             cursorline: false,
             cursorcolumn: false,
@@ -1287,6 +1291,20 @@ pub struct Editor {
     /// The run command set for this session with `:set-run-command`. It takes precedence over
     /// `editor.run-commands`.
     pub run_command: Option<String>,
+    /// Shell commands whose output is streaming into a buffer, keyed by that buffer. See
+    /// [`OutputProcess`] and the `:run` command.
+    pub output_processes: HashMap<DocumentId, OutputProcess>,
+}
+
+/// A shell command whose output is being streamed into a buffer by `:run`.
+///
+/// The entry outlives the process so that running the same command again can reuse its buffer;
+/// it is dropped when the buffer is closed, which kills the process if it is still running.
+pub struct OutputProcess {
+    /// The command as given to the shell, used to find the buffer of a repeated run.
+    pub command: String,
+    /// Dropping this tells the reader task to kill the process. `None` once it has exited.
+    pub cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub type Motion = Box<dyn Fn(&mut Editor)>;
@@ -1410,6 +1428,7 @@ impl Editor {
             mouse_down_range: None,
             cursor_cache: CursorCache::default(),
             run_command: None,
+            output_processes: HashMap::new(),
             dir_stack: VecDeque::with_capacity(DIR_STACK_CAP),
         }
     }
@@ -1909,6 +1928,20 @@ impl Editor {
         self.clear_diagnostics_for_language_servers(&stale_ids, uri.as_ref());
     }
 
+    /// Brings every view showing `doc_id` up to date with the document's latest changes and
+    /// scrolls it to its cursor.
+    pub fn sync_views(&mut self, doc_id: DocumentId) {
+        let scrolloff = self.config().scrolloff;
+        for (view, _) in self.tree.views_mut() {
+            if view.doc != doc_id {
+                continue;
+            }
+            let doc = doc_mut!(self, &doc_id);
+            view.sync_changes(doc);
+            view.ensure_cursor_in_view(doc, scrolloff);
+        }
+    }
+
     fn _refresh(&mut self) {
         let config = self.config();
 
@@ -1967,6 +2000,10 @@ impl Editor {
                 let remove_empty_scratch = !doc.is_modified()
                     // If the buffer has no path and is not modified, it is an empty scratch buffer.
                     && doc.path().is_none()
+                    // A labelled buffer, like `:run`'s output, is not an anonymous scratch
+                    // buffer: it holds output worth coming back to even though nothing typed
+                    // into it, so it is only closed when asked.
+                    && doc.label().is_none()
                     // If the buffer we are changing to is not this buffer
                     && id != doc.id
                     // Ensure the buffer is not displayed in any other splits.
