@@ -1,4 +1,5 @@
-use std::{collections::HashMap, time::Instant};
+use foldhash::HashMap;
+use std::time::Instant;
 
 use helix_lsp::LanguageServerId;
 

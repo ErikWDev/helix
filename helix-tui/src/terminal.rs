@@ -4,7 +4,7 @@
 use crate::{backend::Backend, buffer::Buffer};
 use helix_view::editor::{Config as EditorConfig, KittyKeyboardProtocolConfig};
 use helix_view::graphics::{CursorKind, Rect};
-use std::io;
+use std::{io, mem};
 
 #[derive(Debug, Clone, PartialEq)]
 /// UNSTABLE
@@ -74,6 +74,10 @@ where
     /// Set to request a full clear. The erase is deferred to the next `flush` so it is emitted
     /// inside the same synchronized-output frame as the repaint to avoid painting blank frames
     force_clear: bool,
+    /// Scratch space for the cells `flush` sends to the backend, kept across frames. Holds
+    /// indices rather than cells: a cell is 48 bytes, and a full repaint has one per terminal
+    /// cell, so copying them costs more than the allocation this saves.
+    updates: Vec<(u16, u16, usize)>,
 }
 
 /// Default terminal size: 80 columns, 24 lines
@@ -115,6 +119,7 @@ where
             cursor_kind: CursorKind::Block,
             viewport: options.viewport,
             force_clear: false,
+            updates: Vec::new(),
         })
     }
 
@@ -157,10 +162,15 @@ where
             self.backend.clear()?;
             self.force_clear = false;
         }
-        let previous_buffer = &self.buffers[1 - self.current];
-        let current_buffer = &self.buffers[self.current];
-        let updates = previous_buffer.diff(current_buffer);
-        self.backend.draw(updates.into_iter())
+        let mut updates = mem::take(&mut self.updates);
+        updates.clear();
+        self.buffers[1 - self.current].diff_into(&self.buffers[self.current], &mut updates);
+        let current = &self.buffers[self.current];
+        let result = self
+            .backend
+            .draw(updates.iter().map(|&(x, y, i)| (x, y, current.cell(i))));
+        self.updates = updates;
+        result
     }
 
     /// Updates the Terminal so that internal buffers match the requested size. Requested size will

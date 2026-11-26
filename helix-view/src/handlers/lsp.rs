@@ -345,7 +345,11 @@ impl Editor {
 
         // Sort diagnostics first by severity and then by line numbers.
         // Note: The `lsp::DiagnosticSeverity` enum is already defined in decreasing order
-        diagnostics.sort_by_key(|(d, provider)| (d.severity, d.range.start, provider.clone()));
+        diagnostics.sort_by(|(a, a_provider), (b, b_provider)| {
+            (a.severity, a.range.start)
+                .cmp(&(b.severity, b.range.start))
+                .then_with(|| a_provider.cmp(b_provider))
+        });
 
         if let Some(doc) = doc {
             let diagnostic_of_language_server_and_not_in_unchanged_sources =

@@ -2,7 +2,6 @@ pub mod config;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     fmt, iter,
     ops::{self, RangeBounds},
     path::Path,
@@ -13,7 +12,7 @@ use std::{
 use anyhow::{Context, Result};
 use arc_swap::{ArcSwap, Guard};
 use config::{Configuration, FileType, LanguageConfiguration, LanguageServerConfiguration};
-use foldhash::HashSet;
+use foldhash::{HashMap, HashMapExt as _, HashSet};
 use helix_loader::grammar::get_language;
 use helix_stdx::rope::RopeSliceExt as _;
 use ropey::RopeSlice;
@@ -33,7 +32,7 @@ use crate::{indent::IndentQuery, tree_sitter, ChangeSet, Language};
 pub use tree_house::{
     highlighter::{Highlight, HighlightEvent},
     query_iter::{CapturedMatch, QueryIterEvent, QueryMatchIter, QueryMatchIterEvent},
-    Error as HighlighterError, LanguageLoader, TreeCursor, TREE_SITTER_MATCH_LIMIT,
+    Error as HighlighterError, LanguageLoader, TreeCursor, UpdateMode, TREE_SITTER_MATCH_LIMIT,
 };
 
 #[derive(Debug)]
@@ -515,11 +514,22 @@ pub struct Syntax {
     inner: tree_house::Syntax,
 }
 
-const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
+/// Budget for a reparse after an edit. Exceeding it gives up on the document's syntax tree
+/// entirely, so the initial parse of a large file is given a larger budget by its caller.
+pub const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl Syntax {
     pub fn new(source: RopeSlice, language: Language, loader: &Loader) -> Result<Self, Error> {
-        let inner = tree_house::Syntax::new(source, language, PARSE_TIMEOUT, loader)?;
+        Self::new_with_timeout(source, language, loader, PARSE_TIMEOUT)
+    }
+
+    pub fn new_with_timeout(
+        source: RopeSlice,
+        language: Language,
+        loader: &Loader,
+        timeout: Duration,
+    ) -> Result<Self, Error> {
+        let inner = tree_house::Syntax::new(source, language, timeout, loader)?;
         Ok(Self { inner })
     }
 
@@ -530,12 +540,38 @@ impl Syntax {
         changeset: &ChangeSet,
         loader: &Loader,
     ) -> Result<(), Error> {
+        self.update_with_timeout(
+            old_source,
+            source,
+            changeset,
+            loader,
+            PARSE_TIMEOUT,
+            UpdateMode::Full,
+        )
+    }
+
+    pub fn update_with_timeout(
+        &mut self,
+        old_source: RopeSlice,
+        source: RopeSlice,
+        changeset: &ChangeSet,
+        loader: &Loader,
+        timeout: Duration,
+        mode: UpdateMode,
+    ) -> Result<(), Error> {
         let edits = generate_edits(old_source, changeset);
         if edits.is_empty() {
             Ok(())
         } else {
-            self.inner.update(source, PARSE_TIMEOUT, &edits, loader)
+            self.inner
+                .update_with_mode(source, timeout, &edits, loader, mode)
         }
+    }
+
+    /// Runs the injection and locals queries against the current tree, picking up what
+    /// [`UpdateMode::Reparse`] updates left behind.
+    pub fn refresh_queries(&mut self, source: RopeSlice, loader: &Loader) -> Result<(), Error> {
+        self.inner.update(source, PARSE_TIMEOUT, &[], loader)
     }
 
     pub fn layer(&self, layer: Layer) -> &tree_house::LayerData {
@@ -1305,6 +1341,55 @@ mod test {
                 new_end_point: Point::ZERO
             }]
         );
+    }
+
+    #[test]
+    fn reparse_mode_defers_queries() {
+        // `UpdateMode::Reparse` keeps the parse tree exact but leaves the injection and locals
+        // queries for a later `refresh_queries`.
+        let mut doc = Rope::from("fn main() {\n    let x = 1;\n}\n");
+        let language = LOADER.language_for_name("rust").unwrap();
+        let mut syntax = Syntax::new(doc.slice(..), language, &LOADER).unwrap();
+        let injections_at = |syntax: &Syntax, idx| syntax.layer(syntax.root_layer()).injections_at_byte_idx(idx).count();
+
+        // Add a macro whose body is an injection of its own.
+        let insert = "    let y = html! { <p>{x}</p> };\n";
+        let at = doc.len_chars() - 2;
+        let transaction = Transaction::change(&doc, [(at, at, Some(insert.into()))].into_iter());
+        let old_doc = doc.clone();
+        transaction.apply(&mut doc);
+
+        syntax
+            .update_with_timeout(
+                old_doc.slice(..),
+                doc.slice(..),
+                transaction.changes(),
+                &LOADER,
+                PARSE_TIMEOUT,
+                UpdateMode::Reparse,
+            )
+            .unwrap();
+
+        // The tree covers the new text even though the queries did not run.
+        assert_eq!(syntax.tree().root_node().end_byte() as usize, doc.len_bytes());
+
+        let deferred = injections_at(&syntax, at as u32);
+        syntax.refresh_queries(doc.slice(..), &LOADER).unwrap();
+        let refreshed = injections_at(&syntax, at as u32);
+        assert!(
+            refreshed >= deferred,
+            "refreshing must not lose injections: {deferred} -> {refreshed}"
+        );
+
+        // A full update of the same text agrees with the deferred one once refreshed.
+        let mut eager = Syntax::new(doc.slice(..), language, &LOADER).unwrap();
+        eager.refresh_queries(doc.slice(..), &LOADER).unwrap();
+        assert_eq!(refreshed, injections_at(&eager, at as u32));
+        let mut deferred_tree = String::new();
+        pretty_print_tree(&mut deferred_tree, syntax.tree().root_node()).unwrap();
+        let mut eager_tree = String::new();
+        pretty_print_tree(&mut eager_tree, eager.tree().root_node()).unwrap();
+        assert_eq!(deferred_tree, eager_tree);
     }
 
     #[track_caller]

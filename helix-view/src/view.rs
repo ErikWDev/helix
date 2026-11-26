@@ -8,6 +8,7 @@ use crate::{
     Align, Document, DocumentId, Theme, ViewId,
 };
 
+use foldhash::{HashMap, HashMapExt as _};
 use helix_core::{
     char_idx_at_visual_offset,
     doc_formatter::TextFormat,
@@ -17,10 +18,7 @@ use helix_core::{
     VisualOffsetError::{PosAfterMaxRow, PosBeforeAnchorRow},
 };
 
-use std::{
-    collections::{HashMap, VecDeque},
-    fmt,
-};
+use std::{collections::VecDeque, fmt, mem};
 
 const JUMP_LIST_CAPACITY: usize = 30;
 
@@ -126,8 +124,7 @@ impl JumpList {
 
         for (doc_id, selection) in &mut self.jumps {
             if doc.id() == *doc_id {
-                *selection = selection
-                    .clone()
+                *selection = mem::replace(selection, Selection::point(0))
                     .map(transaction.changes())
                     .ensure_invariants(text);
             }

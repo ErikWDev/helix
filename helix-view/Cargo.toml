@@ -75,3 +75,7 @@ quickcheck.workspace = true
 name = "word_index"
 harness = false
 required-features = ["bench"]
+
+[[bench]]
+name = "edit"
+harness = false

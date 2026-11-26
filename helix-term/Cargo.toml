@@ -31,10 +31,12 @@ assets = [
 ]
 
 [features]
-default = ["git"]
+default = ["git", "mimalloc", "image"]
 unicode-lines = ["helix-core/unicode-lines", "helix-view/unicode-lines"]
 integration = ["helix-event/integration_test"]
 git = ["helix-vcs/git"]
+mimalloc = ["dep:mimalloc"]
+image = ["dep:image", "dep:png"]
 
 [[bin]]
 name = "hx"
@@ -59,6 +61,7 @@ signal-hook = "0.4"
 tokio-stream = "0.1"
 futures-util = { version = "0.3", features = ["std", "async-await"], default-features = false }
 arc-swap.workspace = true
+foldhash.workspace = true
 termini = "1"
 indexmap = { version = "2.14", features = ["serde"] }
 
@@ -85,7 +88,9 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 
 dashmap = "6.2"
-
+mimalloc = { version = "0.1.52", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "qoi", "tga", "ico"], optional = true }
+png = { version = "0.17", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 crossterm = { version = "0.28", features = ["event-stream"] }
@@ -97,7 +102,12 @@ libc = "0.2.186"
 [build-dependencies]
 helix-loader = { path = "../helix-loader" }
 
+[[bench]]
+name = "render"
+harness = false
+
 [dev-dependencies]
+criterion.workspace = true
 smallvec = "1.15"
 indoc = "2.0.6"
 tempfile.workspace = true
