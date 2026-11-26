@@ -90,7 +90,7 @@ serde = { version = "1.0", features = ["derive"] }
 dashmap = "6.2"
 mimalloc = { version = "0.1.52", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "qoi", "tga", "ico"], optional = true }
-png = { version = "0.17", optional = true }
+png = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 crossterm = { version = "0.28", features = ["event-stream"] }

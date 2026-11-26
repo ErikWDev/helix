@@ -234,14 +234,14 @@ impl Default for Cell {
 ///
 /// let mut buf = Buffer::empty(Rect{x: 0, y: 0, width: 10, height: 5});
 /// buf[(0, 2)].set_symbol("x");
-/// assert_eq!(buf[(0, 2)].symbol()(), "x");
+/// assert_eq!(buf[(0, 2)].symbol(), "x");
 /// buf.set_string(3, 0, "string", Style::default().fg(Color::Red).bg(Color::White));
 /// let mut expected = Cell::default();
 /// expected.set_symbol("r");
 /// expected.set_style(Style::default().fg(Color::Red).bg(Color::White));
 /// assert_eq!(buf[(5, 0)], expected);
 /// buf[(5, 0)].set_char('x');
-/// assert_eq!(buf[(5, 0)].symbol()(), "x");
+/// assert_eq!(buf[(5, 0)].symbol(), "x");
 /// ```
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Buffer {

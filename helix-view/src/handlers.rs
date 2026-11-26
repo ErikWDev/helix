@@ -28,13 +28,6 @@ pub struct Handlers {
     pub pull_diagnostics: Sender<lsp::PullDiagnosticsEvent>,
     pub pull_all_documents_diagnostics: Sender<lsp::PullAllDocumentsDiagnosticsEvent>,
     pub code_action_hint: Sender<lsp::CodeActionHintEvent>,
-    pub syntax_queries: Sender<SyntaxQueriesEvent>,
-}
-
-/// A document whose syntax queries an edit deferred.
-#[derive(Debug)]
-pub struct SyntaxQueriesEvent {
-    pub doc: DocumentId,
 }
 
 impl Handlers {

@@ -311,12 +311,6 @@ pub struct Config {
     /// longer to parse than to reparse, and giving up leaves them with no highlighting at all,
     /// so this is more generous than `syntax-parse-timeout`. Defaults to 5000.
     pub syntax_initial_parse_timeout: u64,
-    /// Documents larger than this many bytes refresh their injection and locals queries shortly
-    /// after typing stops instead of on every edit, since both run over the whole document and
-    /// cost about 0.15ms per KiB. The parse tree, and so highlighting, is always up to date;
-    /// only injections the edit created and local-vs-global colouring wait for the refresh.
-    /// 0 refreshes them on every edit. Defaults to 16384.
-    pub deferred_syntax_queries_above: usize,
     /// Shell commands that compile and run the current project, for `:run`. Keyed by the
     /// focused file's extension (`rs`, `md`) or its language name (`rust`). Expansions like `%f`
     /// are evaluated when the command runs.
@@ -1143,7 +1137,6 @@ impl Default for Config {
             } else {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
-            deferred_syntax_queries_above: 16 * 1024,
             syntax_parse_timeout: 500,
             syntax_initial_parse_timeout: 5000,
             run_commands: HashMap::new(),

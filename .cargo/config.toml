@@ -24,3 +24,9 @@ rustflags = ["-C", "target-cpu=native"]
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "target-cpu=native"]
+
+# `cc` doesn't pass `target-cpu` on to C compilers, and the C built here is hot: the tree-sitter
+# runtime runs every parse and query, and mimalloc every allocation.
+[env]
+CFLAGS_x86_64_unknown_linux_gnu = "-march=native"
+CFLAGS_aarch64_apple_darwin = "-mcpu=native"

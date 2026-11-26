@@ -40,6 +40,7 @@ package.helix-term.opt-level = 2
 # tree-house is patched locally: see vendor/tree-house/PATCHES.md.
 [patch.crates-io]
 tree-house = { path = "vendor/tree-house" }
+tree-house-bindings = { path = "vendor/tree-house-bindings" }
 
 [workspace.dependencies]
 tree-house = { version = "0.4", default-features = false }

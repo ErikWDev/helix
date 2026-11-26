@@ -32,7 +32,7 @@ use crate::{indent::IndentQuery, tree_sitter, ChangeSet, Language};
 pub use tree_house::{
     highlighter::{Highlight, HighlightEvent},
     query_iter::{CapturedMatch, QueryIterEvent, QueryMatchIter, QueryMatchIterEvent},
-    Error as HighlighterError, LanguageLoader, TreeCursor, UpdateMode, TREE_SITTER_MATCH_LIMIT,
+    Error as HighlighterError, LanguageLoader, TreeCursor, TREE_SITTER_MATCH_LIMIT,
 };
 
 #[derive(Debug)]
@@ -509,7 +509,7 @@ impl FileTypeGlobMatcher {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Syntax {
     inner: tree_house::Syntax,
 }
@@ -540,14 +540,7 @@ impl Syntax {
         changeset: &ChangeSet,
         loader: &Loader,
     ) -> Result<(), Error> {
-        self.update_with_timeout(
-            old_source,
-            source,
-            changeset,
-            loader,
-            PARSE_TIMEOUT,
-            UpdateMode::Full,
-        )
+        self.update_with_timeout(old_source, source, changeset, loader, PARSE_TIMEOUT)
     }
 
     pub fn update_with_timeout(
@@ -557,21 +550,19 @@ impl Syntax {
         changeset: &ChangeSet,
         loader: &Loader,
         timeout: Duration,
-        mode: UpdateMode,
     ) -> Result<(), Error> {
         let edits = generate_edits(old_source, changeset);
         if edits.is_empty() {
             Ok(())
         } else {
-            self.inner
-                .update_with_mode(source, timeout, &edits, loader, mode)
+            self.inner.update(source, timeout, &edits, loader)
         }
     }
 
-    /// Runs the injection and locals queries against the current tree, picking up what
-    /// [`UpdateMode::Reparse`] updates left behind.
-    pub fn refresh_queries(&mut self, source: RopeSlice, loader: &Loader) -> Result<(), Error> {
-        self.inner.update(source, PARSE_TIMEOUT, &[], loader)
+    /// Describes every layer, injection and scope, for comparing two syntaxes of the same text.
+    #[doc(hidden)]
+    pub fn describe(&self) -> String {
+        self.inner.describe()
     }
 
     pub fn layer(&self, layer: Layer) -> &tree_house::LayerData {
@@ -1343,53 +1334,137 @@ mod test {
         );
     }
 
+    /// Updating a syntax after edits must give exactly what parsing the result from scratch
+    /// does: the update only recomputes what the edits can have changed.
     #[test]
-    fn reparse_mode_defers_queries() {
-        // `UpdateMode::Reparse` keeps the parse tree exact but leaves the injection and locals
-        // queries for a later `refresh_queries`.
-        let mut doc = Rope::from("fn main() {\n    let x = 1;\n}\n");
-        let language = LOADER.language_for_name("rust").unwrap();
-        let mut syntax = Syntax::new(doc.slice(..), language, &LOADER).unwrap();
-        let injections_at = |syntax: &Syntax, idx| syntax.layer(syntax.root_layer()).injections_at_byte_idx(idx).count();
-
-        // Add a macro whose body is an injection of its own.
-        let insert = "    let y = html! { <p>{x}</p> };\n";
-        let at = doc.len_chars() - 2;
-        let transaction = Transaction::change(&doc, [(at, at, Some(insert.into()))].into_iter());
-        let old_doc = doc.clone();
-        transaction.apply(&mut doc);
-
-        syntax
-            .update_with_timeout(
-                old_doc.slice(..),
-                doc.slice(..),
-                transaction.changes(),
-                &LOADER,
-                PARSE_TIMEOUT,
-                UpdateMode::Reparse,
-            )
-            .unwrap();
-
-        // The tree covers the new text even though the queries did not run.
-        assert_eq!(syntax.tree().root_node().end_byte() as usize, doc.len_bytes());
-
-        let deferred = injections_at(&syntax, at as u32);
-        syntax.refresh_queries(doc.slice(..), &LOADER).unwrap();
-        let refreshed = injections_at(&syntax, at as u32);
-        assert!(
-            refreshed >= deferred,
-            "refreshing must not lose injections: {deferred} -> {refreshed}"
+    fn incremental_update_matches_fresh_parse() {
+        let loader = crate::config::default_lang_loader();
+        loader.set_scopes(
+            [
+                "variable", "variable.parameter", "variable.other.member", "function", "type",
+                "constant", "keyword", "comment", "string", "punctuation", "markup.heading",
+                "markup.raw", "label", "namespace", "attribute", "tag",
+            ]
+            .map(String::from)
+            .to_vec(),
         );
+        let html = "<html><head><style>body { color: red; }</style></head>\n<body><script>\nlet a = 1;\nfunction f(b) { return a + b; }\n</script><p>hi</p></body></html>\n";
+        let rust = r##"
+//! Crate docs with code:
+//!
+//! ```rust
+//! let x = vec![1, 2];
+//! ```
 
-        // A full update of the same text agrees with the deferred one once refreshed.
-        let mut eager = Syntax::new(doc.slice(..), language, &LOADER).unwrap();
-        eager.refresh_queries(doc.slice(..), &LOADER).unwrap();
-        assert_eq!(refreshed, injections_at(&eager, at as u32));
-        let mut deferred_tree = String::new();
-        pretty_print_tree(&mut deferred_tree, syntax.tree().root_node()).unwrap();
-        let mut eager_tree = String::new();
-        pretty_print_tree(&mut eager_tree, eager.tree().root_node()).unwrap();
-        assert_eq!(deferred_tree, eager_tree);
+/// Docs for `f`.
+///
+/// ```
+/// assert_eq!(f(1), 2);
+/// ```
+fn f(a: u32) -> u32 {
+    // a comment
+    let re = Regex::new("a+b").unwrap();
+    let page = html! { <p>{a}</p> };
+    let q = sqlx::query!("SELECT * FROM t WHERE id = ?", a);
+    println!("{a} {}", re.as_str());
+    /* block */ a + 1
+}
+
+macro_rules! twice { ($e:expr) => { $e; $e }; }
+"##;
+        let corpus: [(&str, &str, usize); 5] = [
+            ("rust", rust, 120),
+            ("html", html, 80),
+            ("markdown", include_str!("../../book/src/editor.md"), 30),
+            ("rust", include_str!("syntax.rs"), 20),
+            ("rust", include_str!("../../helix-view/src/editor.rs"), 12),
+        ];
+        let tokens = [
+            "x", " ", "\n", "{", "}", "(", ")", "\"", "'", "!", "//", "/* ", "*/", "///", "//! ",
+            "html!", "Regex::new(\"a+\")", "```rust\n", "```\n", "<script>", "</script>",
+            "fn g() { let a = 1; a }", "let y = 2;", "println!(\"{y}\");", "# ", "`", "*",
+            "</p>", "<style>", "#[derive(Debug)]", "|x| x", "r#\"", "\"#",
+        ];
+        // `HELIX_SYNTAX_SEEDS=n` runs n edit sequences instead of one.
+        let seeds: u64 = std::env::var("HELIX_SYNTAX_SEEDS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let (mut compared, mut reparse_differed) = (0usize, 0usize);
+        // `HELIX_SYNTAX_SEED=n` runs only sequence n, to reproduce a failure.
+        let only: Option<u64> = std::env::var("HELIX_SYNTAX_SEED").ok().and_then(|n| n.parse().ok());
+        for seed_index in only.map_or(0..seeds, |n| n..n + 1) {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ seed_index.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        for (language_name, text, steps) in corpus {
+            let language = loader.language_for_name(language_name).unwrap();
+            let mut doc = Rope::from(text);
+            let mut syntax = Syntax::new(doc.slice(..), language, &loader).unwrap();
+            for step in 0..steps {
+                let len = doc.len_chars();
+                // Some edits land in the same place twice in a row, like typing does.
+                let mut changes: Vec<(usize, usize, Option<crate::Tendril>)> = Vec::new();
+                for _ in 0..1 + (next(4) == 0) as usize {
+                    let at = next(len + 1);
+                    let change = if next(3) == 0 && at < len {
+                        (at, (at + 1 + next(8)).min(len), None)
+                    } else {
+                        (at, at, Some(tokens[next(tokens.len())].into()))
+                    };
+                    changes.push(change);
+                }
+                changes.sort_by_key(|change| change.0);
+                changes.dedup_by(|b, a| b.0 < a.1 || b.0 == a.0);
+                let transaction = Transaction::change(&doc, changes.into_iter());
+                let old = doc.clone();
+                transaction.apply(&mut doc);
+                syntax
+                    .update(old.slice(..), doc.slice(..), transaction.changes(), &loader)
+                    .unwrap();
+                let fresh = Syntax::new(doc.slice(..), language, &loader).unwrap();
+                let (got, want) = (syntax.describe(), fresh.describe());
+                let first_difference = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+                // tree-sitter doesn't promise that reparsing gives the same tree as parsing from
+                // scratch once error recovery is involved. What the update owns is everything
+                // computed from the trees, which each come before it in the description.
+                if first_difference.is_some_and(|line| {
+                    got.lines().nth(line).unwrap().trim_start().starts_with("tree ")
+                }) {
+                    reparse_differed += 1;
+                    syntax = fresh;
+                    continue;
+                }
+                compared += 1;
+                if got != want {
+                    let line = first_difference.unwrap_or(0);
+                    let context = |s: &str| {
+                        let lines: Vec<_> = s.lines().collect();
+                        let header = lines[..=line].iter().rposition(|l| l.contains("layer ")).unwrap_or(0);
+                        let shown: Vec<_> = lines[line.saturating_sub(3)..(line + 5).min(lines.len())]
+                            .iter()
+                            .map(|l| if l.trim_start().starts_with("tree ") { "  tree (same)" } else { l })
+                            .collect();
+                        format!("{}\n...\n{}", lines[header], shown.join("\n"))
+                    };
+                    panic!(
+                        "seed {seed_index} {language_name} step {step}: incremental update differs from a fresh parse at line {line}\nchanges: {:?}\nincremental:\n{}\nfresh:\n{}",
+                        transaction.changes(),
+                        context(&got),
+                        context(&want)
+                    );
+                }
+            }
+        }
+        }
+        assert!(
+            compared > 4 * reparse_differed,
+            "too few steps compared: {compared}, reparses differed: {reparse_differed}"
+        );
     }
 
     #[track_caller]

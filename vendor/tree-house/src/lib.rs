@@ -10,7 +10,6 @@ use tree_sitter::{IncompatibleGrammarError, Node, Tree};
 
 pub use crate::config::{read_query, LanguageConfig, LanguageLoader};
 pub use crate::injections_query::{InjectionLanguageMarker, InjectionsQuery};
-pub use crate::parse::UpdateMode;
 use crate::parse::LayerUpdateFlags;
 pub use crate::query_iter::{CapturedMatch, QueryMatchIter, QueryMatchIterEvent};
 pub use crate::tree_cursor::TreeCursor;
@@ -20,6 +19,7 @@ pub use tree_sitter;
 
 mod config;
 pub mod highlighter;
+mod incremental;
 mod injections_query;
 mod parse;
 #[cfg(all(test, feature = "fixtures"))]
@@ -203,6 +203,58 @@ impl Syntax {
     pub fn walk(&self) -> TreeCursor<'_> {
         TreeCursor::new(self)
     }
+
+    /// Describes every layer, its parse tree, its injections and its locals, in an order that
+    /// doesn't depend on how they were computed, so that two syntaxes of the same text can be
+    /// compared. A layer's tree comes before everything computed from it.
+    #[doc(hidden)]
+    pub fn describe(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let mut stack = vec![(self.root, 0usize)];
+        while let Some((layer, depth)) = stack.pop() {
+            let data = self.layer(layer);
+            let indent = "  ".repeat(depth);
+            let ranges: Vec<_> = data.ranges.iter().map(|r| r.start_byte..r.end_byte).collect();
+            writeln!(out, "{indent}layer {:?} {:?}", data.language, ranges).unwrap();
+            if let Some(tree) = &data.parse_tree {
+                write!(out, "{indent}  tree").unwrap();
+                let mut cursor = tree.walk();
+                'walk: loop {
+                    let node = cursor.node();
+                    write!(out, " {}{:?}", node.kind_id(), node.byte_range()).unwrap();
+                    if cursor.goto_first_child() {
+                        continue;
+                    }
+                    while !cursor.goto_next_sibling() {
+                        if !cursor.goto_parent() {
+                            break 'walk;
+                        }
+                    }
+                }
+                out.push('\n');
+            }
+            for injection in &data.injections {
+                writeln!(
+                    out,
+                    "{indent}  injection {:?} node {:?} -> {:?}",
+                    injection.range,
+                    injection.matched_node_range,
+                    self.layer(injection.layer).language
+                )
+                .unwrap();
+            }
+            data.locals.describe(&mut out, &indent);
+            let mut children: Vec<Layer> = Vec::new();
+            for injection in &data.injections {
+                if !children.contains(&injection.layer) {
+                    children.push(injection.layer);
+                }
+            }
+            stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +262,10 @@ pub struct Injection {
     pub range: Range,
     pub layer: Layer,
     matched_node_range: Range,
+    /// The span of every node the match that produced this injection captured.
+    hull: Range,
+    /// The pattern, for an injection combined with every other match of it.
+    combined: Option<tree_sitter::Pattern>,
 }
 
 #[derive(Debug, Clone)]
@@ -343,6 +399,8 @@ mod unit_tests {
             range: start..end,
             layer: Layer(0),
             matched_node_range: start..end,
+            hull: start..end,
+            combined: None,
         }
     }
 

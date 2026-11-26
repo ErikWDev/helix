@@ -488,7 +488,7 @@ fn waveform(
 fn sample_png(path: &Path, target_width: u32, target_height: u32) -> Option<Vec<Vec<[u8; 4]>>> {
     use png::{ColorType, Transformations};
 
-    let mut decoder = png::Decoder::new(File::open(path).ok()?);
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).ok()?));
     // Expand palette and low bit depths to 8 bit channels so every row has the same shape.
     decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;

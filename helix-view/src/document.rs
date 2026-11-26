@@ -10,7 +10,7 @@ use helix_core::diagnostic::DiagnosticProvider;
 use helix_core::doc_formatter::TextFormat;
 use helix_core::encoding::Encoding;
 use helix_core::snippets::{ActiveSnippet, SnippetRenderCtx};
-use helix_core::syntax::{config::LanguageServerFeature, UpdateMode};
+use helix_core::syntax::config::LanguageServerFeature;
 use helix_core::text_annotations::{InlineAnnotation, Overlay};
 use helix_event::TaskController;
 use helix_lsp::util::lsp_pos_to_pos;
@@ -174,9 +174,6 @@ pub struct Document {
     pub line_ending: LineEnding,
 
     pub syntax: Option<Syntax>,
-    /// Set when an edit reparsed the syntax tree without refreshing the injection and locals
-    /// queries, which [`Self::refresh_syntax_queries`] does once typing stops.
-    syntax_queries_stale: bool,
     /// Corresponding language scope name. Usually `source.<lang>`.
     pub language: Option<Arc<LanguageConfiguration>>,
 
@@ -749,7 +746,6 @@ impl Document {
             line_ending,
             restore_cursor: false,
             syntax: None,
-            syntax_queries_stale: false,
             language: None,
             changes,
             old_state,
@@ -1521,27 +1517,15 @@ impl Document {
         if let Some(syntax) = &mut self.syntax {
             let loader = self.syn_loader.load();
             let config = self.config.load();
-            // The injection and locals queries run over the whole document, so in a large one
-            // they cost more per keystroke than everything else combined. Defer them until
-            // typing stops; the parse tree, and so the highlights, stay current regardless.
-            let defer_above = config.deferred_syntax_queries_above;
-            let mode = if defer_above != 0 && self.text.len_bytes() > defer_above {
-                UpdateMode::Reparse
-            } else {
-                UpdateMode::Full
-            };
             if let Err(err) = syntax.update_with_timeout(
                 old_doc.slice(..),
                 self.text.slice(..),
                 transaction.changes(),
                 &loader,
                 Duration::from_millis(config.syntax_parse_timeout),
-                mode,
             ) {
                 log::error!("TS parser failed, disabling TS for the current buffer: {err}");
                 self.syntax = None;
-            } else {
-                self.syntax_queries_stale |= mode == UpdateMode::Reparse;
             }
         }
 
@@ -2028,28 +2012,6 @@ impl Document {
 
     #[inline]
     /// Tree-sitter AST tree
-    /// Whether an edit deferred this document's syntax queries.
-    pub fn syntax_queries_stale(&self) -> bool {
-        self.syntax_queries_stale
-    }
-
-    /// Refreshes the syntax queries an edit deferred, returning whether anything changed.
-    pub fn refresh_syntax_queries(&mut self) -> bool {
-        if !self.syntax_queries_stale {
-            return false;
-        }
-        self.syntax_queries_stale = false;
-        let Some(syntax) = &mut self.syntax else {
-            return false;
-        };
-        let loader = self.syn_loader.load();
-        if let Err(err) = syntax.refresh_queries(self.text.slice(..), &loader) {
-            log::error!("TS parser failed, disabling TS for the current buffer: {err}");
-            self.syntax = None;
-        }
-        true
-    }
-
     pub fn syntax(&self) -> Option<&Syntax> {
         self.syntax.as_ref()
     }

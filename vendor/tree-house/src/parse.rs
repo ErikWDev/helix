@@ -5,24 +5,8 @@ use ropey::RopeSlice;
 use tree_sitter::Parser;
 
 use crate::config::LanguageLoader;
+use crate::incremental::{self, EditMap};
 use crate::{Error, LayerData, Syntax};
-
-/// How much of a layer's derived data an update recomputes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UpdateMode {
-    /// Reparse and recompute injections and locals. Both queries run over the whole document,
-    /// which costs time proportional to the document's size.
-    #[default]
-    Full,
-    /// Reparse, and move the existing injections to their new positions without running the
-    /// injection or locals queries.
-    ///
-    /// The parse tree is as accurate as with [`Self::Full`], so the highlights query is too.
-    /// Injection ranges stay valid but do not account for injections the edit created or
-    /// removed, and locals keep the positions they had before the edit. Both are refreshed by a
-    /// later `Full` update, so this is for keeping up with typing in a large document.
-    Reparse,
-}
 
 impl Syntax {
     pub fn update(
@@ -31,17 +15,6 @@ impl Syntax {
         timeout: Duration,
         edits: &[tree_sitter::InputEdit],
         loader: &impl LanguageLoader,
-    ) -> Result<(), Error> {
-        self.update_with_mode(source, timeout, edits, loader, UpdateMode::Full)
-    }
-
-    pub fn update_with_mode(
-        &mut self,
-        source: RopeSlice,
-        timeout: Duration,
-        edits: &[tree_sitter::InputEdit],
-        loader: &impl LanguageLoader,
-        mode: UpdateMode,
     ) -> Result<(), Error> {
         // size limit of 512MiB, TS just cannot handle files this big (too
         // slow). Furthermore, TS uses 32 (signed) bit indices so this limit
@@ -59,13 +32,21 @@ impl Syntax {
         queue.push(self.root);
 
         let mut parser = Parser::new();
+        let map = EditMap::new(edits);
+        let mut changed = Vec::new();
 
         while let Some(layer) = queue.pop() {
+            let relocated = self.layer(layer).flags.relocated;
             let layer_data = self.layer_mut(layer);
+            // A layer that covers different text has to be parsed and queried from scratch.
+            layer_data.flags.modified |= relocated;
             if layer_data.ranges.is_empty() {
                 // Skip re-parsing and querying layers without any ranges.
                 continue;
             }
+            changed.clear();
+            // Whether everything in the layer has to be looked at again.
+            let mut whole = true;
             if let Some(tree) = &mut layer_data.parse_tree {
                 if layer_data.flags.moved || layer_data.flags.modified {
                     for edit in edits.iter().rev() {
@@ -77,23 +58,43 @@ impl Syntax {
                 }
                 if layer_data.flags.modified {
                     // Re-parse the tree.
-                    layer_data.parse(&mut parser, source, timeout, loader)?;
+                    let old = tree.clone();
+                    if layer_data.parse(&mut parser, source, timeout, loader)? {
+                        let new = layer_data.parse_tree.as_ref().unwrap();
+                        changed.extend(
+                            old.changed_ranges(new)
+                                .iter()
+                                .map(|range| range.start_byte..range.end_byte),
+                        );
+                        changed.extend(
+                            map.new_ranges()
+                                .filter(|range| incremental::touches(range, &span(layer_data))),
+                        );
+                        incremental::merge(&mut changed);
+                        whole = false;
+                    }
+                } else {
+                    whole = false;
                 }
             } else {
                 // always parse if this layer has never been parsed before
                 layer_data.parse(&mut parser, source, timeout, loader)?;
             }
-            match mode {
-                UpdateMode::Full => {
-                    self.run_injection_query(layer, edits, source, loader, |layer| {
-                        queue.push(layer)
-                    });
-                    self.run_local_query(layer, source, loader);
-                }
-                UpdateMode::Reparse => {
-                    self.move_injections(layer, edits, |layer| queue.push(layer));
-                }
+            if !whole && !self.layer(layer).flags.modified {
+                // Text can change without the tree's shape changing, and queries test text.
+                let span = span(self.layer(layer));
+                changed.extend(
+                    map.new_ranges()
+                        .filter(|range| incremental::touches(range, &span)),
+                );
+                incremental::merge(&mut changed);
             }
+            let whole = whole || relocated;
+            let changed = (!whole).then_some(&changed[..]);
+            self.run_injection_query(layer, edits, changed, source, loader, |layer| {
+                queue.push(layer)
+            });
+            self.run_local_query(layer, edits, changed, source, loader);
         }
 
         if self.layer(self.root).parse_tree.is_none() {
@@ -111,16 +112,21 @@ impl Syntax {
     }
 }
 
+fn span(layer: &LayerData) -> crate::Range {
+    layer.ranges.first().map_or(0, |r| r.start_byte)..layer.ranges.last().map_or(0, |r| r.end_byte)
+}
+
 impl LayerData {
+    /// Parses the layer, returning whether its previous tree was reused.
     fn parse(
         &mut self,
         parser: &mut Parser,
         source: RopeSlice,
         timeout: Duration,
         loader: &impl LanguageLoader,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let Some(config) = loader.get_config(self.language) else {
-            return Ok(());
+            return Ok(false);
         };
         if let Err(err) = parser.set_grammar(config.grammar) {
             return Err(Error::IncompatibleGrammar(self.language, err));
@@ -152,11 +158,12 @@ impl LayerData {
                 && tree_range.end >= included_ranges_range.end
         });
 
+        let reused = tree.is_some();
         let tree = parser
             .parse_with_timeout(source, tree, timeout)
             .ok_or(Error::Timeout)?;
         self.parse_tree = Some(tree);
-        Ok(())
+        Ok(reused)
     }
 }
 
@@ -166,4 +173,6 @@ pub(crate) struct LayerUpdateFlags {
     pub modified: bool,
     pub moved: bool,
     pub touched: bool,
+    /// The ranges this layer covers changed, so everything derived from its old tree is stale.
+    pub relocated: bool,
 }

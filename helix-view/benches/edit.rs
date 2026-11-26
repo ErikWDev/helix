@@ -25,11 +25,45 @@ fn source(bytes: usize) -> String {
     UNIT.repeat(bytes.div_ceil(UNIT.len()))
 }
 
+/// The scopes a theme highlights, which is what turns on the locals query in the editor.
+fn configure_scopes(loader: &helix_core::syntax::Loader) {
+    let theme: toml::Value =
+        toml::from_str(include_str!("../../runtime/themes/onedark.toml")).unwrap();
+    let scopes = theme
+        .as_table()
+        .unwrap()
+        .keys()
+        .filter(|key| !key.starts_with("ui.") && *key != "palette")
+        .cloned()
+        .collect();
+    loader.set_scopes(scopes);
+}
+
+/// Real files from this repository, which is what editing one actually costs.
+fn real_rust(c: &mut Criterion) {
+    let mut group = c.benchmark_group("real_rust");
+    for (name, text) in [
+        ("commands.rs", include_str!("../../helix-term/src/commands.rs")),
+        ("document.rs", include_str!("../src/document.rs")),
+    ] {
+        let at = text.len() / 2;
+        // Land on a character boundary inside the file.
+        let at = text[..at].rfind('\n').unwrap_or(0) + 1;
+        let at_chars = text[..at].chars().count();
+        group.bench_function(BenchmarkId::from_parameter(name), |b| {
+            let mut doc = document(text, Some("rust"));
+            b.iter(|| round_trip(&mut doc, at_chars, "x"));
+        });
+    }
+    group.finish();
+}
+
 fn document(text: &str, language: Option<&str>) -> Document {
     let config = Arc::new(ArcSwap::from_pointee(Config::default()));
     let loader = Arc::new(ArcSwap::from_pointee(
         helix_core::config::default_lang_loader(),
     ));
+    configure_scopes(&loader.load());
     let mut doc = Document::from(
         Rope::from_str(text),
         None,
@@ -120,5 +154,5 @@ fn edit_position(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, insert_char, full_parse, edit_position);
+criterion_group!(benches, real_rust, insert_char, full_parse, edit_position);
 criterion_main!(benches);
