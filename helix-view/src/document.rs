@@ -10,7 +10,7 @@ use helix_core::diagnostic::DiagnosticProvider;
 use helix_core::doc_formatter::TextFormat;
 use helix_core::encoding::Encoding;
 use helix_core::snippets::{ActiveSnippet, SnippetRenderCtx};
-use helix_core::syntax::config::LanguageServerFeature;
+use helix_core::syntax::{config::LanguageServerFeature, UpdateMode};
 use helix_core::text_annotations::{InlineAnnotation, Overlay};
 use helix_event::TaskController;
 use helix_lsp::util::lsp_pos_to_pos;
@@ -24,14 +24,14 @@ use serde::de::{self, Deserialize, Deserializer};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};
 use std::fmt::Display;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use helix_core::{
     editor_config::EditorConfig,
@@ -174,6 +174,9 @@ pub struct Document {
     pub line_ending: LineEnding,
 
     pub syntax: Option<Syntax>,
+    /// Set when an edit reparsed the syntax tree without refreshing the injection and locals
+    /// queries, which [`Self::refresh_syntax_queries`] does once typing stops.
+    syntax_queries_stale: bool,
     /// Corresponding language scope name. Usually `source.<lang>`.
     pub language: Option<Arc<LanguageConfiguration>>,
 
@@ -746,6 +749,7 @@ impl Document {
             line_ending,
             restore_cursor: false,
             syntax: None,
+            syntax_queries_stale: false,
             language: None,
             changes,
             old_state,
@@ -1360,14 +1364,21 @@ impl Document {
         loader: &syntax::Loader,
     ) {
         self.language = language_config;
+        let timeout = Duration::from_millis(self.config.load().syntax_initial_parse_timeout);
         self.syntax = self.language.as_ref().and_then(|config| {
-            Syntax::new(self.text.slice(..), config.language(), loader)
-                .map_err(|err| {
+            Syntax::new_with_timeout(self.text.slice(..), config.language(), loader, timeout)
+                .map_err(|err| match err {
                     // `NoRootConfig` means that there was an issue loading the language/syntax
                     // config for the root language of the document. An error must have already
                     // been logged by `LanguageData::syntax_config`.
-                    if err != syntax::HighlighterError::NoRootConfig {
-                        log::warn!("Error building syntax for '{}': {err}", self.display_name());
+                    syntax::HighlighterError::NoRootConfig => (),
+                    syntax::HighlighterError::Timeout => log::warn!(
+                        "Not highlighting '{}': its first parse did not finish within {}ms.                          Raise `editor.syntax-initial-parse-timeout` to highlight it anyway.",
+                        self.display_name(),
+                        timeout.as_millis(),
+                    ),
+                    err => {
+                        log::warn!("Error building syntax for '{}': {err}", self.display_name())
                     }
                 })
                 .ok()
@@ -1477,19 +1488,18 @@ impl Document {
         self.modified_since_accessed = true;
         self.version += 1;
 
+        let text = self.text.slice(..);
         for selection in self.selections.values_mut() {
-            *selection = selection
-                .clone()
+            *selection = mem::replace(selection, Selection::point(0))
                 // Map through changes
-                .map(transaction.changes())
+                .map(changes)
                 // Ensure all selections across all views still adhere to invariants.
-                .ensure_invariants(self.text.slice(..));
+                .ensure_invariants(text);
         }
 
         for view_data in self.view_data.values_mut() {
-            view_data.view_position.anchor = transaction
-                .changes()
-                .map_pos(view_data.view_position.anchor, Assoc::Before);
+            view_data.view_position.anchor =
+                changes.map_pos(view_data.view_position.anchor, Assoc::Before);
         }
 
         // generate revert to savepoint
@@ -1510,14 +1520,28 @@ impl Document {
         // update tree-sitter syntax tree
         if let Some(syntax) = &mut self.syntax {
             let loader = self.syn_loader.load();
-            if let Err(err) = syntax.update(
+            let config = self.config.load();
+            // The injection and locals queries run over the whole document, so in a large one
+            // they cost more per keystroke than everything else combined. Defer them until
+            // typing stops; the parse tree, and so the highlights, stay current regardless.
+            let defer_above = config.deferred_syntax_queries_above;
+            let mode = if defer_above != 0 && self.text.len_bytes() > defer_above {
+                UpdateMode::Reparse
+            } else {
+                UpdateMode::Full
+            };
+            if let Err(err) = syntax.update_with_timeout(
                 old_doc.slice(..),
                 self.text.slice(..),
                 transaction.changes(),
                 &loader,
+                Duration::from_millis(config.syntax_parse_timeout),
+                mode,
             ) {
                 log::error!("TS parser failed, disabling TS for the current buffer: {err}");
                 self.syntax = None;
+            } else {
+                self.syntax_queries_stale |= mode == UpdateMode::Reparse;
             }
         }
 
@@ -1559,12 +1583,10 @@ impl Document {
             true
         });
 
-        self.diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.range,
-                diagnostic.severity,
-                diagnostic.provider.clone(),
-            )
+        self.diagnostics.sort_by(|a, b| {
+            (a.range, a.severity)
+                .cmp(&(b.range, b.severity))
+                .then_with(|| a.provider.cmp(&b.provider))
         });
 
         // Update the inlay hint annotations' positions, helping ensure they are displayed in the proper place
@@ -2006,6 +2028,28 @@ impl Document {
 
     #[inline]
     /// Tree-sitter AST tree
+    /// Whether an edit deferred this document's syntax queries.
+    pub fn syntax_queries_stale(&self) -> bool {
+        self.syntax_queries_stale
+    }
+
+    /// Refreshes the syntax queries an edit deferred, returning whether anything changed.
+    pub fn refresh_syntax_queries(&mut self) -> bool {
+        if !self.syntax_queries_stale {
+            return false;
+        }
+        self.syntax_queries_stale = false;
+        let Some(syntax) = &mut self.syntax else {
+            return false;
+        };
+        let loader = self.syn_loader.load();
+        if let Err(err) = syntax.refresh_queries(self.text.slice(..), &loader) {
+            log::error!("TS parser failed, disabling TS for the current buffer: {err}");
+            self.syntax = None;
+        }
+        true
+    }
+
     pub fn syntax(&self) -> Option<&Syntax> {
         self.syntax.as_ref()
     }
