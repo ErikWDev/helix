@@ -24,14 +24,14 @@ use serde::de::{self, Deserialize, Deserializer};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};
 use std::fmt::Display;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use helix_core::{
     editor_config::EditorConfig,
@@ -1360,14 +1360,21 @@ impl Document {
         loader: &syntax::Loader,
     ) {
         self.language = language_config;
+        let timeout = Duration::from_millis(self.config.load().syntax_initial_parse_timeout);
         self.syntax = self.language.as_ref().and_then(|config| {
-            Syntax::new(self.text.slice(..), config.language(), loader)
-                .map_err(|err| {
+            Syntax::new_with_timeout(self.text.slice(..), config.language(), loader, timeout)
+                .map_err(|err| match err {
                     // `NoRootConfig` means that there was an issue loading the language/syntax
                     // config for the root language of the document. An error must have already
                     // been logged by `LanguageData::syntax_config`.
-                    if err != syntax::HighlighterError::NoRootConfig {
-                        log::warn!("Error building syntax for '{}': {err}", self.display_name());
+                    syntax::HighlighterError::NoRootConfig => (),
+                    syntax::HighlighterError::Timeout => log::warn!(
+                        "Not highlighting '{}': its first parse did not finish within {}ms.                          Raise `editor.syntax-initial-parse-timeout` to highlight it anyway.",
+                        self.display_name(),
+                        timeout.as_millis(),
+                    ),
+                    err => {
+                        log::warn!("Error building syntax for '{}': {err}", self.display_name())
                     }
                 })
                 .ok()
@@ -1477,19 +1484,18 @@ impl Document {
         self.modified_since_accessed = true;
         self.version += 1;
 
+        let text = self.text.slice(..);
         for selection in self.selections.values_mut() {
-            *selection = selection
-                .clone()
+            *selection = mem::replace(selection, Selection::point(0))
                 // Map through changes
-                .map(transaction.changes())
+                .map(changes)
                 // Ensure all selections across all views still adhere to invariants.
-                .ensure_invariants(self.text.slice(..));
+                .ensure_invariants(text);
         }
 
         for view_data in self.view_data.values_mut() {
-            view_data.view_position.anchor = transaction
-                .changes()
-                .map_pos(view_data.view_position.anchor, Assoc::Before);
+            view_data.view_position.anchor =
+                changes.map_pos(view_data.view_position.anchor, Assoc::Before);
         }
 
         // generate revert to savepoint
@@ -1510,11 +1516,13 @@ impl Document {
         // update tree-sitter syntax tree
         if let Some(syntax) = &mut self.syntax {
             let loader = self.syn_loader.load();
-            if let Err(err) = syntax.update(
+            let config = self.config.load();
+            if let Err(err) = syntax.update_with_timeout(
                 old_doc.slice(..),
                 self.text.slice(..),
                 transaction.changes(),
                 &loader,
+                Duration::from_millis(config.syntax_parse_timeout),
             ) {
                 log::error!("TS parser failed, disabling TS for the current buffer: {err}");
                 self.syntax = None;
@@ -1559,12 +1567,10 @@ impl Document {
             true
         });
 
-        self.diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.range,
-                diagnostic.severity,
-                diagnostic.provider.clone(),
-            )
+        self.diagnostics.sort_by(|a, b| {
+            (a.range, a.severity)
+                .cmp(&(b.range, b.severity))
+                .then_with(|| a.provider.cmp(&b.provider))
         });
 
         // Update the inlay hint annotations' positions, helping ensure they are displayed in the proper place

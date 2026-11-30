@@ -25,7 +25,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use std::{
     borrow::Cow,
     cell::Cell,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{self, stdin},
     num::{NonZeroU8, NonZeroUsize},
@@ -40,6 +40,7 @@ use tokio::{
 };
 
 use anyhow::{anyhow, bail, Error};
+use foldhash::{HashMap, HashMapExt as _, HashSet};
 
 pub use helix_core::diagnostic::Severity;
 use helix_core::{
@@ -303,6 +304,13 @@ pub struct Config {
     pub mouse_yank_register: char,
     /// Shell to use for shell commands. Defaults to ["cmd", "/C"] on Windows and ["sh", "-c"] otherwise.
     pub shell: Vec<String>,
+    /// Budget for reparsing a document's syntax tree after an edit, in milliseconds. A reparse
+    /// that runs out of time drops the tree, leaving the document unhighlighted. Defaults to 500.
+    pub syntax_parse_timeout: u64,
+    /// Budget for the first full parse of a document, in milliseconds. Large files take far
+    /// longer to parse than to reparse, and giving up leaves them with no highlighting at all,
+    /// so this is more generous than `syntax-parse-timeout`. Defaults to 5000.
+    pub syntax_initial_parse_timeout: u64,
     /// Shell commands that compile and run the current project, for `:run`. Keyed by the
     /// focused file's extension (`rs`, `md`) or its language name (`rust`). Expansions like `%f`
     /// are evaluated when the command runs.
@@ -1129,6 +1137,8 @@ impl Default for Config {
             } else {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
+            syntax_parse_timeout: 500,
+            syntax_initial_parse_timeout: 5000,
             run_commands: HashMap::new(),
             run_output_language: "log".to_owned(),
             line_number: LineNumber::Absolute,

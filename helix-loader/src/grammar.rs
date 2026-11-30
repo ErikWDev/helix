@@ -164,7 +164,7 @@ pub fn fetch_grammars(strict: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn build_grammars(target: Option<String>, strict: bool) -> Result<()> {
+pub fn build_grammars(target: Option<String>, strict: bool, force: bool) -> Result<()> {
     ensure_git_is_available()?;
 
     let grammars = get_grammar_configs()?;
@@ -182,7 +182,7 @@ pub fn build_grammars(target: Option<String>, strict: bool) -> Result<()> {
             "Building grammars ({}/{}): {}",
             current, total, grammar.grammar_id
         );
-        build_grammar(grammar, target.as_deref())
+        build_grammar(grammar, target.as_deref(), force)
     });
 
     let mut errors = Vec::new();
@@ -472,7 +472,11 @@ enum BuildStatus {
     Built,
 }
 
-fn build_grammar(grammar: GrammarConfiguration, target: Option<&str>) -> Result<BuildStatus> {
+fn build_grammar(
+    grammar: GrammarConfiguration,
+    target: Option<&str>,
+    force: bool,
+) -> Result<BuildStatus> {
     let grammar_dir = if let GrammarSource::Local { path } = &grammar.source {
         PathBuf::from(&path)
     } else {
@@ -507,13 +511,14 @@ fn build_grammar(grammar: GrammarConfiguration, target: Option<&str>) -> Result<
     }
     .join("src");
 
-    build_tree_sitter_library(&path, grammar, target)
+    build_tree_sitter_library(&path, grammar, target, force)
 }
 
 fn build_tree_sitter_library(
     src_path: &Path,
     grammar: GrammarConfiguration,
     target: Option<&str>,
+    force: bool,
 ) -> Result<BuildStatus> {
     let header_path = src_path;
     let parser_path = src_path.join("parser.c");
@@ -548,8 +553,9 @@ fn build_tree_sitter_library(
         }
     }
 
-    let recompile = needs_recompile(&library_path, &parser_path, scanner_path.as_ref())
-        .context("Failed to compare source and binary timestamps")?;
+    let recompile = force
+        || needs_recompile(&library_path, &parser_path, scanner_path.as_ref())
+            .context("Failed to compare source and binary timestamps")?;
 
     if !recompile {
         return Ok(BuildStatus::AlreadyBuilt);
@@ -563,6 +569,19 @@ fn build_tree_sitter_library(
         .host(BUILD_TARGET)
         .target(target.unwrap_or(BUILD_TARGET));
     let compiler = config.get_compiler();
+    // Parsing is the slowest thing tree-sitter does, and these libraries are compiled on the
+    // machine that runs them, so build them for it. Skipped when cross compiling.
+    let native_flags: &[&str] = if target.is_some_and(|target| target != BUILD_TARGET)
+        || compiler.is_like_msvc()
+    {
+        &[]
+    } else if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        &["-mcpu=native"]
+    } else if cfg!(any(target_arch = "x86_64", target_arch = "x86")) {
+        &["-march=native", "-mtune=native"]
+    } else {
+        &[]
+    };
     let mut command = Command::new(compiler.path());
     command.current_dir(src_path);
     for (key, value) in compiler.env() {
@@ -626,6 +645,7 @@ fn build_tree_sitter_library(
         command
             .arg("-shared")
             .arg("-fno-exceptions")
+            .args(native_flags)
             .arg("-I")
             .arg(header_path)
             .arg("-o")
@@ -649,6 +669,7 @@ fn build_tree_sitter_library(
 
                 cpp_command
                     .arg("-fno-exceptions")
+                    .args(native_flags)
                     .arg("-I")
                     .arg(header_path)
                     .arg("-o")

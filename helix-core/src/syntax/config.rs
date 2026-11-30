@@ -1,11 +1,12 @@
 use crate::{auto_pairs::AutoPairs, diagnostic::Severity, Language};
 
+use foldhash::HashMap;
 use helix_stdx::rope;
 use serde::{ser::SerializeSeq as _, Deserialize, Serialize};
 use serde_json::Value;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fmt::{self, Display},
     num::NonZeroU8,
     path::PathBuf,

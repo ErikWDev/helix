@@ -14,6 +14,7 @@ pub struct Args {
     pub load_tutor: bool,
     pub fetch_grammars: bool,
     pub build_grammars: bool,
+    pub rebuild_grammars: bool,
     pub strict: bool,
     pub split: Option<Layout>,
     pub verbosity: u64,
@@ -70,9 +71,13 @@ impl Args {
                 "-g" | "--grammar" => match argv.next().as_deref() {
                     Some("fetch") => args.fetch_grammars = true,
                     Some("build") => args.build_grammars = true,
-                    _ => {
-                        anyhow::bail!("--grammar must be followed by either 'fetch' or 'build'")
+                    Some("rebuild") => {
+                        args.build_grammars = true;
+                        args.rebuild_grammars = true;
                     }
+                    _ => anyhow::bail!(
+                        "--grammar must be followed by 'fetch', 'build' or 'rebuild'"
+                    ),
                 },
                 "-c" | "--config" => match argv.next().as_deref() {
                     Some(path) => args.config_file = Some(path.into()),

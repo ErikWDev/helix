@@ -1,8 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     str,
 };
+
+use foldhash::{HashMap, HashMapExt as _};
 
 use anyhow::{anyhow, Result};
 use helix_core::{hashmap, syntax::Highlight};

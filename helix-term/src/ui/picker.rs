@@ -58,7 +58,12 @@ pub const ID: &str = "picker";
 
 pub const MIN_AREA_WIDTH_FOR_PREVIEW: u16 = 72;
 /// Biggest file size to preview in bytes
+/// Past this size a text file is previewed from a prefix rather than opened in full: reading a
+/// whole multi-gigabyte file to show the first screen of it is not worth it. Binary files have
+/// no such limit, since their previews only read what their format requires.
 pub const MAX_FILE_SIZE_FOR_PREVIEW: u64 = 10 * 1024 * 1024;
+/// How much of an oversized text file to read for its preview.
+const TRUNCATED_PREVIEW_BYTES: u64 = 128 * 1024;
 
 #[derive(PartialEq, Eq, Hash)]
 pub enum PathOrId<'a> {
@@ -86,8 +91,7 @@ pub type FileLocation<'a> = (PathOrId<'a>, Option<(usize, usize)>);
 pub enum CachedPreview {
     Document(Box<Document>),
     Directory(Vec<(String, bool)>),
-    Binary,
-    LargeFile,
+    Binary(Vec<tui::text::Spans<'static>>),
     NotFound,
 }
 
@@ -114,6 +118,14 @@ impl Preview<'_, '_> {
         }
     }
 
+    /// Styled lines describing a file that is not text.
+    fn binary_content(&self) -> Option<&[tui::text::Spans<'static>]> {
+        match self {
+            Preview::Cached(CachedPreview::Binary(lines)) => Some(lines),
+            _ => None,
+        }
+    }
+
     /// Alternate text to show for the preview.
     fn placeholder(&self) -> &str {
         match *self {
@@ -121,11 +133,57 @@ impl Preview<'_, '_> {
             Self::Cached(preview) => match preview {
                 CachedPreview::Document(_) => "<Invalid file location>",
                 CachedPreview::Directory(_) => "<Invalid directory location>",
-                CachedPreview::Binary => "<Binary file>",
-                CachedPreview::LargeFile => "<File too large to preview>",
+                CachedPreview::Binary(_) => "<Binary file>",
                 CachedPreview::NotFound => "<File not found>",
             },
         }
+    }
+}
+
+/// Builds a preview document from the first [`TRUNCATED_PREVIEW_BYTES`] of a file, for files
+/// too large to read in full.
+fn truncated_document(
+    path: &std::path::Path,
+    len: u64,
+    editor: &Editor,
+) -> std::io::Result<Document> {
+    use helix_core::Rope;
+
+    let mut head = vec![0u8; TRUNCATED_PREVIEW_BYTES as usize];
+    let read = std::fs::File::open(path)?.read(&mut head)?;
+    head.truncate(read);
+    // Cut at the last line ending so the preview does not end mid-line, and say what was left.
+    let text = String::from_utf8_lossy(&head);
+    let end = text.rfind('\n').map_or(text.len(), |at| at + 1);
+    let mut text = text[..end].to_string();
+    text.push_str(&format!(
+        "\n… {} of {} shown\n",
+        human_size(read as u64),
+        human_size(len),
+    ));
+
+    let mut doc = Document::from(
+        Rope::from_str(&text),
+        None,
+        editor.config.clone(),
+        editor.syn_loader.clone(),
+    );
+    doc.set_path(Some(path));
+    Ok(doc)
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -585,6 +643,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     fn get_preview<'picker, 'editor>(
         &'picker mut self,
         editor: &'editor Editor,
+        preview_area: (u16, u16),
     ) -> Option<(Preview<'picker, 'editor>, Option<(usize, usize)>)> {
         let current = self.selection()?;
         let (path_or_id, range) = (self.file_fn.as_ref()?)(editor, current)?;
@@ -628,9 +687,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                                 .collect();
                             Ok(CachedPreview::Directory(file_names))
                         } else if metadata.is_file() {
-                            if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
-                                return Ok(CachedPreview::LargeFile);
-                            }
                             let is_binary = std::fs::File::open(&path).and_then(|file| {
                                 // Read up to 1kb to detect the content type
                                 let n = file.take(1024).read_to_end(&mut self.read_buffer)?;
@@ -639,19 +695,28 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                                 Ok(is_binary)
                             })?;
                             if is_binary {
-                                return Ok(CachedPreview::Binary);
+                                return Ok(CachedPreview::Binary(super::preview::binary(
+                                    &path,
+                                    &editor.theme,
+                                    preview_area.0,
+                                    preview_area.1,
+                                )));
                             }
-                            let mut doc = Document::open(
-                                &path,
-                                None,
-                                false,
-                                editor.config.clone(),
-                                editor.syn_loader.clone(),
-                            )
-                            .or(Err(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                "Cannot open document",
-                            )))?;
+                            let mut doc = if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
+                                truncated_document(&path, metadata.len(), editor)?
+                            } else {
+                                Document::open(
+                                    &path,
+                                    None,
+                                    false,
+                                    editor.config.clone(),
+                                    editor.syn_loader.clone(),
+                                )
+                                .or(Err(std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "Cannot open document",
+                                )))?
+                            };
                             let loader = editor.syn_loader.load();
                             if let Some(language_config) = doc.detect_language_config(&loader) {
                                 doc.language = Some(language_config);
@@ -896,7 +961,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let inner = inner.inner(margin);
         BLOCK.render(area, surface);
 
-        if let Some((preview, range)) = self.get_preview(cx.editor) {
+        if let Some((preview, range)) = self.get_preview(cx.editor, (inner.width, inner.height)) {
             let doc = match preview.document() {
                 Some(doc)
                     if range.is_none_or(|(start, end)| {
@@ -906,6 +971,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     doc
                 }
                 _ => {
+                    if let Some(lines) = preview.binary_content() {
+                        for (i, spans) in lines.iter().take(inner.height as usize).enumerate() {
+                            surface.set_spans(inner.x, inner.y + i as u16, spans, inner.width);
+                        }
+                        return;
+                    }
+
                     if let Some(dir_content) = preview.dir_content() {
                         for (i, (path, is_dir)) in
                             dir_content.iter().take(inner.height as usize).enumerate()

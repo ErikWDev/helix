@@ -5,13 +5,109 @@ use helix_view::graphics::{Color, Modifier, Rect, Style, UnderlineStyle};
 use std::cmp::min;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const SYMBOL_CAPACITY: usize = 28;
-pub type Symbol = arrayvec::ArrayString<SYMBOL_CAPACITY>;
+/// Longest grapheme cluster kept verbatim. Anything longer is interned, so the common case
+/// costs nothing while flag and family emoji still render exactly.
+pub const SYMBOL_CAPACITY: usize = 64;
+/// Bytes of a cluster that fit in a cell without interning. Covers every single codepoint plus
+/// a combining mark or two, which is all but a handful of the clusters a screen ever holds.
+const INLINE_CAPACITY: usize = 7;
+/// Marks a symbol whose bytes live in the intern table instead of in the cell.
+const INTERNED: u8 = u8::MAX;
+
+/// One grapheme cluster, inline when it is short enough.
+///
+/// A terminal's worth of cells is compared on every frame, so this is kept to 8 bytes: a cell is
+/// 24 bytes rather than the 48 an inline 28 byte buffer costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Symbol {
+    len: u8,
+    bytes: [u8; INLINE_CAPACITY],
+}
+
+impl Symbol {
+    pub fn new(cluster: &str) -> Symbol {
+        let mut symbol = Symbol {
+            len: 0,
+            bytes: [0; INLINE_CAPACITY],
+        };
+        if cluster.len() <= INLINE_CAPACITY {
+            symbol.len = cluster.len() as u8;
+            symbol.bytes[..cluster.len()].copy_from_slice(cluster.as_bytes());
+        } else if let Some(id) = intern(cluster) {
+            symbol.len = INTERNED;
+            symbol.bytes[..4].copy_from_slice(&id.to_ne_bytes());
+        } else {
+            let replacement = REPLACEMENT_CHARACTER.encode_utf8(&mut [0; 4]).len();
+            symbol.len = replacement as u8;
+            REPLACEMENT_CHARACTER.encode_utf8(&mut symbol.bytes);
+        }
+        symbol
+    }
+
+    pub fn as_str(&self) -> &str {
+        if self.len == INTERNED {
+            let id = u32::from_ne_bytes(self.bytes[..4].try_into().unwrap());
+            interned(id)
+        } else {
+            // Written from a `&str`, so these bytes are UTF-8 by construction.
+            std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+        }
+    }
+}
+
+impl std::ops::Deref for Symbol {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for Symbol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Clusters too long to fit in a cell. Only ever appended to, and tiny: a screen holds a handful
+/// of distinct long clusters even when it is full of emoji.
+static INTERN_TABLE: std::sync::RwLock<Vec<&'static str>> = std::sync::RwLock::new(Vec::new());
+/// Cap on distinct long clusters, so pathological text cannot grow the table without bound.
+const INTERN_LIMIT: usize = 4096;
+
+fn intern(cluster: &str) -> Option<u32> {
+    if cluster.len() > SYMBOL_CAPACITY {
+        return None;
+    }
+    if let Ok(table) = INTERN_TABLE.read() {
+        if let Some(id) = table.iter().position(|entry| *entry == cluster) {
+            return Some(id as u32);
+        }
+    }
+    let mut table = INTERN_TABLE.write().ok()?;
+    // Another writer may have added it between the two locks.
+    if let Some(id) = table.iter().position(|entry| *entry == cluster) {
+        return Some(id as u32);
+    }
+    if table.len() >= INTERN_LIMIT {
+        return None;
+    }
+    table.push(Box::leak(Box::from(cluster)));
+    Some((table.len() - 1) as u32)
+}
+
+fn interned(id: u32) -> &'static str {
+    INTERN_TABLE
+        .read()
+        .ok()
+        .and_then(|table| table.get(id as usize).copied())
+        .unwrap_or("")
+}
 
 /// One cell of the terminal. Contains one stylized grapheme.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
-    pub symbol: Symbol,
+    symbol: Symbol,
     /// Cached display width of `symbol` to avoid multiple recomputes in the hot path.
     width: u8,
     pub fg: Color,
@@ -25,37 +121,24 @@ pub struct Cell {
 const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
 impl Cell {
+    /// The cell's grapheme cluster.
+    #[inline]
+    pub fn symbol(&self) -> &str {
+        self.symbol.as_str()
+    }
+
     /// Set the cell's grapheme
     pub fn set_symbol(&mut self, symbol: &str) -> &mut Cell {
-        self.symbol.clear();
-        if self.symbol.try_push_str(symbol).is_err() {
-            debug_assert!(
-                symbol.len() > SYMBOL_CAPACITY,
-                "Symbols can't exceed {SYMBOL_CAPACITY} bytes.\nTried to push {symbol} (size in bytes: {})",
-                symbol.len()
-            );
-            self.symbol.push(REPLACEMENT_CHARACTER);
-        }
-        self.width = self.symbol.width() as u8;
+        self.symbol = Symbol::new(symbol);
+        self.width = self.symbol.as_str().width() as u8;
         self
     }
 
     /// Like `set_symbol`, but the caller has already computed the display width.
     /// Used on the render hot path where the width is known.
     pub(crate) fn set_symbol_with_width(&mut self, symbol: &str, width: u8) -> &mut Cell {
-        self.symbol.clear();
-        if self.symbol.try_push_str(symbol).is_err() {
-            debug_assert!(
-                symbol.len() > 28,
-                "Symbols can't exceed 28 bytes.\nTried to push {} (size in bytes: {})",
-                symbol,
-                symbol.len()
-            );
-            self.symbol.push(REPLACEMENT_CHARACTER);
-            self.width = REPLACEMENT_CHARACTER.width().unwrap_or(1) as u8;
-        } else {
-            self.width = width;
-        }
+        self.symbol = Symbol::new(symbol);
+        self.width = width;
         self
     }
 
@@ -66,8 +149,7 @@ impl Cell {
 
     /// Set the cell's grapheme to a [char]
     pub fn set_char(&mut self, ch: char) -> &mut Cell {
-        self.symbol.clear();
-        self.symbol.push(ch);
+        self.symbol = Symbol::new(ch.encode_utf8(&mut [0; 4]));
         self.width = ch.width().unwrap_or(0) as u8;
         self
     }
@@ -115,15 +197,18 @@ impl Cell {
     }
 
     /// Resets the cell to a default blank state
+    #[inline]
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 }
 
+
 impl Default for Cell {
+    #[inline]
     fn default() -> Cell {
         Cell {
-            symbol: Symbol::from(" ").unwrap(),
+            symbol: Symbol::new(" "),
             width: 1,
             fg: Color::Reset,
             bg: Color::Reset,
@@ -149,14 +234,14 @@ impl Default for Cell {
 ///
 /// let mut buf = Buffer::empty(Rect{x: 0, y: 0, width: 10, height: 5});
 /// buf[(0, 2)].set_symbol("x");
-/// assert_eq!(&*buf[(0, 2)].symbol, "x");
+/// assert_eq!(buf[(0, 2)].symbol(), "x");
 /// buf.set_string(3, 0, "string", Style::default().fg(Color::Red).bg(Color::White));
 /// let mut expected = Cell::default();
 /// expected.set_symbol("r");
 /// expected.set_style(Style::default().fg(Color::Red).bg(Color::White));
 /// assert_eq!(buf[(5, 0)], expected);
 /// buf[(5, 0)].set_char('x');
-/// assert_eq!(&*buf[(5, 0)].symbol, "x");
+/// assert_eq!(buf[(5, 0)].symbol(), "x");
 /// ```
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Buffer {
@@ -178,7 +263,7 @@ impl Buffer {
     #[must_use]
     pub fn filled(area: Rect, cell: &Cell) -> Buffer {
         let size = area.area();
-        let content = vec![cell.clone(); size];
+        let content = vec![*cell; size];
         Buffer { area, content }
     }
 
@@ -662,9 +747,13 @@ impl Buffer {
 
     /// Reset all cells in the buffer
     pub fn reset(&mut self) {
-        for c in &mut self.content {
-            c.reset();
-        }
+        self.content.fill(Cell::default());
+    }
+
+    /// The cell at a flat index, as reported by [`Self::diff_into`].
+    #[inline]
+    pub fn cell(&self, index: usize) -> &Cell {
+        &self.content[index]
     }
 
     /// Clear an area in the buffer
@@ -691,7 +780,7 @@ impl Buffer {
     pub fn merge(&mut self, other: &Buffer) {
         let area = self.area.union(other.area);
         let cell: Cell = Default::default();
-        self.content.resize(area.area(), cell.clone());
+        self.content.resize(area.area(), cell);
 
         // Move original content to the appropriate space
         let size = self.area.area();
@@ -700,8 +789,8 @@ impl Buffer {
             // New index in content
             let k = ((y - area.y) * area.width + x - area.x) as usize;
             if i != k {
-                self.content[k] = self.content[i].clone();
-                self.content[i] = cell.clone();
+                self.content[k] = self.content[i];
+                self.content[i] = cell;
             }
         }
 
@@ -712,7 +801,7 @@ impl Buffer {
             let (x, y) = other.pos_of(i);
             // New index in content
             let k = ((y - area.y) * area.width + x - area.x) as usize;
-            self.content[k] = other.content[i].clone();
+            self.content[k] = other.content[i];
         }
         self.area = area;
     }
@@ -746,11 +835,21 @@ impl Buffer {
     /// Updates: `0: a, 1: コ` (double width symbol at index 1 - skip index 2)
     /// ```
     pub fn diff<'a>(&self, other: &'a Buffer) -> Vec<(u16, u16, &'a Cell)> {
+        let mut updates = Vec::new();
+        self.diff_into(other, &mut updates);
+        updates
+            .into_iter()
+            .map(|(x, y, i)| (x, y, &other.content[i]))
+            .collect()
+    }
+
+    /// Like [`Self::diff`], but reports each changed cell's index instead of the cell, so the
+    /// caller can keep the allocation between frames without borrowing either buffer.
+    pub fn diff_into(&self, other: &Buffer, updates: &mut Vec<(u16, u16, usize)>) {
         let previous_buffer = &self.content;
         let next_buffer = &other.content;
         let width = self.area.width;
 
-        let mut updates: Vec<(u16, u16, &Cell)> = vec![];
         // Cells invalidated by drawing/replacing preceding multi-width characters:
         let mut invalidated: usize = 0;
         // Cells from the current buffer to skip due to preceding multi-width characters taking their
@@ -760,7 +859,7 @@ impl Buffer {
             if (current != previous || invalidated > 0) && to_skip == 0 {
                 let x = (i % width as usize) as u16;
                 let y = (i / width as usize) as u16;
-                updates.push((x, y, &next_buffer[i]));
+                updates.push((x, y, i));
             }
 
             let current_width = current.width();
@@ -769,7 +868,6 @@ impl Buffer {
             let affected_width = std::cmp::max(current_width, previous.width());
             invalidated = std::cmp::max(affected_width, invalidated).saturating_sub(1);
         }
-        updates
     }
 }
 
@@ -1082,7 +1180,7 @@ mod tests {
         for symbol in test_cases {
             let mut cell = Cell::default();
             cell.set_symbol(symbol);
-            assert_eq!(cell.symbol, *symbol);
+            assert_eq!(cell.symbol(), symbol);
         }
     }
 
@@ -1094,11 +1192,11 @@ mod tests {
         // Mix of emojis, CJK, and ASCII
         buffer.set_string(0, 0, "🔥漢a", Style::default());
 
-        assert_eq!(&*buffer[(0, 0)].symbol, "🔥");
-        assert_eq!(&*buffer[(1, 0)].symbol, " "); // Covered by emoji
-        assert_eq!(&*buffer[(2, 0)].symbol, "漢");
-        assert_eq!(&*buffer[(3, 0)].symbol, " "); // Covered by CJK
-        assert_eq!(&*buffer[(4, 0)].symbol, "a");
+        assert_eq!(buffer[(0, 0)].symbol(), "🔥");
+        assert_eq!(buffer[(1, 0)].symbol(), " "); // Covered by emoji
+        assert_eq!(buffer[(2, 0)].symbol(), "漢");
+        assert_eq!(buffer[(3, 0)].symbol(), " "); // Covered by CJK
+        assert_eq!(buffer[(4, 0)].symbol(), "a");
     }
 
     #[test]
@@ -1112,7 +1210,7 @@ mod tests {
 
         let graphemes: Vec<_> = text.graphemes(true).collect();
         for (i, &g) in graphemes.iter().enumerate() {
-            assert_eq!(&*buffer[(i as u16, 0)].symbol, g);
+            assert_eq!(buffer[(i as u16, 0)].symbol(), g);
         }
     }
 
@@ -1124,7 +1222,7 @@ mod tests {
         let diff = prev.diff(&next);
 
         // Should update positions where the emoji was
-        assert!(diff.iter().any(|(x, _, c)| *x == 0 && &*c.symbol == "x"));
+        assert!(diff.iter().any(|(x, _, c)| *x == 0 && c.symbol() == "x"));
     }
 
     #[test]
@@ -1136,7 +1234,7 @@ mod tests {
         buffer.set_string(0, 0, "AAAA漢", Style::default());
 
         // Should not partially render the wide char
-        assert_eq!(&*buffer[(4, 0)].symbol, " ");
+        assert_eq!(buffer[(4, 0)].symbol(), " ");
     }
 
     #[test]
@@ -1148,15 +1246,15 @@ mod tests {
         buffer.set_string(0, 0, "🔥🚀", Style::default());
         buffer.set_string(0, 0, "abcd", Style::default());
 
-        assert_eq!(&*buffer[(0, 0)].symbol, "a");
-        assert_eq!(&*buffer[(1, 0)].symbol, "b");
+        assert_eq!(buffer[(0, 0)].symbol(), "a");
+        assert_eq!(buffer[(1, 0)].symbol(), "b");
 
         // Write ASCII then overwrite with emoji
         buffer.set_string(0, 0, "abcd", Style::default());
         buffer.set_string(0, 0, "🔥🚀", Style::default());
 
-        assert_eq!(&*buffer[(0, 0)].symbol, "🔥");
-        assert_eq!(&*buffer[(2, 0)].symbol, "🚀");
+        assert_eq!(buffer[(0, 0)].symbol(), "🔥");
+        assert_eq!(buffer[(2, 0)].symbol(), "🚀");
     }
 
     // ==================== Adversarial Unicode Tests ====================
@@ -1171,8 +1269,8 @@ mod tests {
 
         buffer.set_string(0, 0, zalgo, Style::default());
 
-        assert_eq!(&*buffer[(0, 0)].symbol, zalgo);
-        assert_eq!(&*buffer[(1, 0)].symbol, " ");
+        assert_eq!(buffer[(0, 0)].symbol(), zalgo);
+        assert_eq!(buffer[(1, 0)].symbol(), " ");
     }
 
     #[test]
@@ -1185,10 +1283,10 @@ mod tests {
         buffer.set_string(0, 0, text, Style::default());
 
         // Zero-width chars shouldn't take space
-        assert_eq!(&*buffer[(0, 0)].symbol, "a");
+        assert_eq!(buffer[(0, 0)].symbol(), "a");
         // ZWJ attaches to the preceding character
-        assert_eq!(&*buffer[(1, 0)].symbol, "b\u{200D}");
-        assert_eq!(&*buffer[(2, 0)].symbol, "c");
+        assert_eq!(buffer[(1, 0)].symbol(), "b\u{200D}");
+        assert_eq!(buffer[(2, 0)].symbol(), "c");
     }
 
     #[test]
@@ -1200,10 +1298,10 @@ mod tests {
         let mut buffer = Buffer::empty(area);
 
         buffer.set_string(0, 0, bidi, Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, "a");
+        assert_eq!(buffer[(0, 0)].symbol(), "a");
 
         buffer.set_string(0, 0, bom, Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, "t");
+        assert_eq!(buffer[(0, 0)].symbol(), "t");
     }
 
     #[test]
@@ -1227,7 +1325,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
 
         buffer.set_string(0, 0, single_ri, Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, single_ri);
+        assert_eq!(buffer[(0, 0)].symbol(), single_ri);
 
         buffer.set_string(0, 0, three, Style::default());
         assert!(!buffer[(0, 0)].symbol.is_empty());
@@ -1241,7 +1339,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
 
         buffer.set_string(0, 0, england, Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, england);
+        assert_eq!(buffer[(0, 0)].symbol(), england);
     }
 
     #[test]
@@ -1252,7 +1350,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
 
         buffer.set_string(0, 0, pua, Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, "\u{E000}");
+        assert_eq!(buffer[(0, 0)].symbol(), "\u{E000}");
     }
 
     #[test]
@@ -1261,7 +1359,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
 
         buffer.set_string(0, 0, "", Style::default());
-        assert_eq!(&*buffer[(0, 0)].symbol, " ");
+        assert_eq!(buffer[(0, 0)].symbol(), " ");
     }
 
     #[test]
@@ -1277,7 +1375,7 @@ mod tests {
         buffer.set_string(0, 0, &extreme, Style::default());
 
         // Should use replacement character
-        assert_eq!(&*buffer[(0, 0)].symbol, REPLACEMENT_CHARACTER.to_string());
+        assert_eq!(buffer[(0, 0)].symbol(), REPLACEMENT_CHARACTER.to_string());
     }
 
     #[test]
@@ -1298,7 +1396,7 @@ mod tests {
         buffer.set_string(0, 0, &absurd, Style::default());
 
         // Should use replacement character
-        assert_eq!(&*buffer[(0, 0)].symbol, REPLACEMENT_CHARACTER.to_string());
+        assert_eq!(buffer[(0, 0)].symbol(), REPLACEMENT_CHARACTER.to_string());
     }
 
     #[test]
@@ -1313,6 +1411,33 @@ mod tests {
         buffer.set_string(0, 0, &chain, Style::default());
 
         // Should use replacement character
-        assert_eq!(&*buffer[(0, 0)].symbol, REPLACEMENT_CHARACTER.to_string());
+        assert_eq!(buffer[(0, 0)].symbol(), REPLACEMENT_CHARACTER.to_string());
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn cell_stays_small() {
+        // A screen holds width * height of these and every one is compared on each frame, so
+        // the size is a performance figure rather than an implementation detail.
+        assert!(
+            std::mem::size_of::<Cell>() <= 24,
+            "Cell grew to {} bytes",
+            std::mem::size_of::<Cell>()
+        );
+        assert_eq!(std::mem::size_of::<Symbol>(), 8);
+    }
+
+    #[test]
+    fn long_clusters_survive_interning() {
+        // Longer than fits inline: a family emoji and a tag sequence flag.
+        for cluster in ["👨\u{200d}👩\u{200d}👧\u{200d}👦", "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"] {
+            let mut cell = Cell::default();
+            cell.set_symbol(cluster);
+            assert_eq!(cell.symbol(), cluster);
+        }
     }
 }

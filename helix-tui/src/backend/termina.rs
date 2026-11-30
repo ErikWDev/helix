@@ -546,7 +546,9 @@ impl Backend for TerminaBackend {
                 )?;
             }
 
-            write!(self.terminal, "{}", &cell.symbol)?;
+            // Bypasses `write!`: this runs for every changed cell and the symbol needs no
+            // formatting.
+            self.terminal.write_all(cell.symbol().as_bytes())?;
         }
 
         write!(self.terminal, "{}", Csi::Sgr(csi::Sgr::Reset))?;

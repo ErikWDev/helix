@@ -8,6 +8,7 @@ use log::{error, info};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::{
@@ -142,9 +143,13 @@ impl Transport {
         let content_length = content_length.context("missing content length")?;
         content.resize(content_length, 0);
         reader.read_exact(content).await?;
-        let msg = std::str::from_utf8(content).context("invalid utf8 from server")?;
 
-        info!("{language_server_name} <- {msg}");
+        // Validating the whole message as UTF-8 is only needed to log it; the parser below
+        // reports malformed input on its own. Servers send megabytes of this.
+        if log::log_enabled!(log::Level::Info) {
+            let msg = std::str::from_utf8(content).context("invalid utf8 from server")?;
+            info!("{language_server_name} <- {msg}");
+        }
 
         // NOTE: We avoid using `?` here, since it would return early on error
         // and skip clearing `content`. By returning the result directly instead,
@@ -200,9 +205,16 @@ impl Transport {
         info!("{language_server_name} -> {request}");
 
         // send the headers
-        server_stdin
-            .write_all(format!("Content-Length: {}\r\n\r\n", request.len()).as_bytes())
-            .await?;
+        let mut header = [0u8; 32];
+        let header = {
+            use std::io::Write as _;
+            let mut cursor = io::Cursor::new(&mut header[..]);
+            write!(cursor, "Content-Length: {}\r\n\r\n", request.len())
+                .expect("a content length always fits");
+            let len = cursor.position() as usize;
+            &cursor.into_inner()[..len]
+        };
+        server_stdin.write_all(header).await?;
 
         // send the body
         server_stdin.write_all(request.as_bytes()).await?;

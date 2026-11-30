@@ -4,6 +4,10 @@ use helix_term::application::Application;
 use helix_term::args::Args;
 use helix_term::config::{Config, ConfigLoadError};
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn setup_logging(verbosity: u64) -> Result<()> {
     let level = match verbosity {
         0 => log::LevelFilter::Warn,
@@ -53,7 +57,11 @@ FLAGS:
                                    'all-languages' or 'all'. 'languages' is filtered according to
                                    user config, 'all-languages' and 'all' are not. If not specified,
                                    the default is the same as 'all', but with languages filtering.
-    -g, --grammar {{fetch|build}}    Fetch or builds tree-sitter grammars listed in languages.toml.
+    -g, --grammar {{fetch|build|rebuild}}
+                                   Fetch or build tree-sitter grammars listed in languages.toml.
+                                   'build' compiles the grammars whose sources changed, 'rebuild'
+                                   compiles all of them, which is needed after the compiler flags
+                                   change.
     -c, --config <file>            Specify a file to use for configuration
     -v                             Increase logging verbosity each use for up to 3 times
     --log <file>                   Specify a file to use for logging
@@ -97,7 +105,7 @@ FLAGS:
     }
 
     if args.build_grammars {
-        helix_loader::grammar::build_grammars(None, args.strict)?;
+        helix_loader::grammar::build_grammars(None, args.strict, args.rebuild_grammars)?;
         return Ok(0);
     }
 

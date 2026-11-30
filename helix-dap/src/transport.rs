@@ -121,9 +121,10 @@ impl Transport {
         let content_length = content_length.context("missing content length")?;
         content.resize(content_length, 0);
         reader.read_exact(content).await?;
-        let msg = std::str::from_utf8(content).context("invalid utf8 from server")?;
-
-        info!("[{}] <- DAP {}", id, msg);
+        if log::log_enabled!(log::Level::Info) {
+            let msg = std::str::from_utf8(content).context("invalid utf8 from server")?;
+            info!("[{}] <- DAP {}", id, msg);
+        }
 
         // NOTE: We avoid using `?` here, since it would return early on error
         // and skip clearing `content`. By returning the result directly instead,

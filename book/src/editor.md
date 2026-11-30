@@ -45,6 +45,8 @@
 | `path-completion` | Enable filepath completion. Show files and directories if an existing path at the cursor was recognized, either absolute or relative to the current opened document or current working directory (if the buffer is not yet saved). Defaults to true. | `true` |
 | `auto-format` | Enable automatic formatting on save[^3] | `true` |
 | `idle-timeout` | Time in milliseconds since last keypress before idle timers trigger. | `250` |
+| `syntax-parse-timeout` | Time in milliseconds a reparse after an edit may take. A reparse that runs out of time leaves the document unhighlighted. | `500` |
+| `syntax-initial-parse-timeout` | Time in milliseconds a document's first full parse may take. Parsing a large file for the first time is much slower than reparsing it after an edit, and giving up leaves it with no highlighting at all, so this is more generous. | `5000` |
 | `completion-timeout` | Time in milliseconds after typing a word character before completions are shown, set to 5 for instant.  | `250` |
 | `preview-completion-insert` | Whether to apply completion item instantly when selected | `true` |
 | `completion-trigger-len` | The min-length of word under cursor to trigger autocompletion | `2` |

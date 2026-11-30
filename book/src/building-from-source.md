@@ -54,7 +54,10 @@ RUSTFLAGS="-C target-feature=-crt-static"
 
 > 💡 Tree-sitter grammars can be fetched and compiled if not pre-packaged. Fetch
 > grammars with `hx --grammar fetch` and compile them with
-> `hx --grammar build`. This will install them in
+> `hx --grammar build`, which compiles the ones whose sources changed.
+> `hx --grammar rebuild` compiles all of them, which is what picks up a change
+> to the compiler flags. Grammars are built for the machine that builds them
+> (`-march=native`), so they are not portable between machines. This will install them in
 > the `runtime` directory within the user's helix config directory (more
 > [details below](#multiple-runtime-directories)).
 

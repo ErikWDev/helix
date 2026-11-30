@@ -2,7 +2,6 @@ pub mod config;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     fmt, iter,
     ops::{self, RangeBounds},
     path::Path,
@@ -13,7 +12,7 @@ use std::{
 use anyhow::{Context, Result};
 use arc_swap::{ArcSwap, Guard};
 use config::{Configuration, FileType, LanguageConfiguration, LanguageServerConfiguration};
-use foldhash::HashSet;
+use foldhash::{HashMap, HashMapExt as _, HashSet};
 use helix_loader::grammar::get_language;
 use helix_stdx::rope::RopeSliceExt as _;
 use ropey::RopeSlice;
@@ -510,16 +509,27 @@ impl FileTypeGlobMatcher {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Syntax {
     inner: tree_house::Syntax,
 }
 
-const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
+/// Budget for a reparse after an edit. Exceeding it gives up on the document's syntax tree
+/// entirely, so the initial parse of a large file is given a larger budget by its caller.
+pub const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl Syntax {
     pub fn new(source: RopeSlice, language: Language, loader: &Loader) -> Result<Self, Error> {
-        let inner = tree_house::Syntax::new(source, language, PARSE_TIMEOUT, loader)?;
+        Self::new_with_timeout(source, language, loader, PARSE_TIMEOUT)
+    }
+
+    pub fn new_with_timeout(
+        source: RopeSlice,
+        language: Language,
+        loader: &Loader,
+        timeout: Duration,
+    ) -> Result<Self, Error> {
+        let inner = tree_house::Syntax::new(source, language, timeout, loader)?;
         Ok(Self { inner })
     }
 
@@ -530,12 +540,29 @@ impl Syntax {
         changeset: &ChangeSet,
         loader: &Loader,
     ) -> Result<(), Error> {
+        self.update_with_timeout(old_source, source, changeset, loader, PARSE_TIMEOUT)
+    }
+
+    pub fn update_with_timeout(
+        &mut self,
+        old_source: RopeSlice,
+        source: RopeSlice,
+        changeset: &ChangeSet,
+        loader: &Loader,
+        timeout: Duration,
+    ) -> Result<(), Error> {
         let edits = generate_edits(old_source, changeset);
         if edits.is_empty() {
             Ok(())
         } else {
-            self.inner.update(source, PARSE_TIMEOUT, &edits, loader)
+            self.inner.update(source, timeout, &edits, loader)
         }
+    }
+
+    /// Describes every layer, injection and scope, for comparing two syntaxes of the same text.
+    #[doc(hidden)]
+    pub fn describe(&self) -> String {
+        self.inner.describe()
     }
 
     pub fn layer(&self, layer: Layer) -> &tree_house::LayerData {
@@ -1304,6 +1331,139 @@ mod test {
                 old_end_point: Point::ZERO,
                 new_end_point: Point::ZERO
             }]
+        );
+    }
+
+    /// Updating a syntax after edits must give exactly what parsing the result from scratch
+    /// does: the update only recomputes what the edits can have changed.
+    #[test]
+    fn incremental_update_matches_fresh_parse() {
+        let loader = crate::config::default_lang_loader();
+        loader.set_scopes(
+            [
+                "variable", "variable.parameter", "variable.other.member", "function", "type",
+                "constant", "keyword", "comment", "string", "punctuation", "markup.heading",
+                "markup.raw", "label", "namespace", "attribute", "tag",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        let html = "<html><head><style>body { color: red; }</style></head>\n<body><script>\nlet a = 1;\nfunction f(b) { return a + b; }\n</script><p>hi</p></body></html>\n";
+        let rust = r##"
+//! Crate docs with code:
+//!
+//! ```rust
+//! let x = vec![1, 2];
+//! ```
+
+/// Docs for `f`.
+///
+/// ```
+/// assert_eq!(f(1), 2);
+/// ```
+fn f(a: u32) -> u32 {
+    // a comment
+    let re = Regex::new("a+b").unwrap();
+    let page = html! { <p>{a}</p> };
+    let q = sqlx::query!("SELECT * FROM t WHERE id = ?", a);
+    println!("{a} {}", re.as_str());
+    /* block */ a + 1
+}
+
+macro_rules! twice { ($e:expr) => { $e; $e }; }
+"##;
+        let corpus: [(&str, &str, usize); 5] = [
+            ("rust", rust, 120),
+            ("html", html, 80),
+            ("markdown", include_str!("../../book/src/editor.md"), 30),
+            ("rust", include_str!("syntax.rs"), 20),
+            ("rust", include_str!("../../helix-view/src/editor.rs"), 12),
+        ];
+        let tokens = [
+            "x", " ", "\n", "{", "}", "(", ")", "\"", "'", "!", "//", "/* ", "*/", "///", "//! ",
+            "html!", "Regex::new(\"a+\")", "```rust\n", "```\n", "<script>", "</script>",
+            "fn g() { let a = 1; a }", "let y = 2;", "println!(\"{y}\");", "# ", "`", "*",
+            "</p>", "<style>", "#[derive(Debug)]", "|x| x", "r#\"", "\"#",
+        ];
+        // `HELIX_SYNTAX_SEEDS=n` runs n edit sequences instead of one.
+        let seeds: u64 = std::env::var("HELIX_SYNTAX_SEEDS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let (mut compared, mut reparse_differed) = (0usize, 0usize);
+        // `HELIX_SYNTAX_SEED=n` runs only sequence n, to reproduce a failure.
+        let only: Option<u64> = std::env::var("HELIX_SYNTAX_SEED").ok().and_then(|n| n.parse().ok());
+        for seed_index in only.map_or(0..seeds, |n| n..n + 1) {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ seed_index.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        for (language_name, text, steps) in corpus {
+            let language = loader.language_for_name(language_name).unwrap();
+            let mut doc = Rope::from(text);
+            let mut syntax = Syntax::new(doc.slice(..), language, &loader).unwrap();
+            for step in 0..steps {
+                let len = doc.len_chars();
+                // Some edits land in the same place twice in a row, like typing does.
+                let mut changes: Vec<(usize, usize, Option<crate::Tendril>)> = Vec::new();
+                for _ in 0..1 + (next(4) == 0) as usize {
+                    let at = next(len + 1);
+                    let change = if next(3) == 0 && at < len {
+                        (at, (at + 1 + next(8)).min(len), None)
+                    } else {
+                        (at, at, Some(tokens[next(tokens.len())].into()))
+                    };
+                    changes.push(change);
+                }
+                changes.sort_by_key(|change| change.0);
+                changes.dedup_by(|b, a| b.0 < a.1 || b.0 == a.0);
+                let transaction = Transaction::change(&doc, changes.into_iter());
+                let old = doc.clone();
+                transaction.apply(&mut doc);
+                syntax
+                    .update(old.slice(..), doc.slice(..), transaction.changes(), &loader)
+                    .unwrap();
+                let fresh = Syntax::new(doc.slice(..), language, &loader).unwrap();
+                let (got, want) = (syntax.describe(), fresh.describe());
+                let first_difference = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+                // tree-sitter doesn't promise that reparsing gives the same tree as parsing from
+                // scratch once error recovery is involved. What the update owns is everything
+                // computed from the trees, which each come before it in the description.
+                if first_difference.is_some_and(|line| {
+                    got.lines().nth(line).unwrap().trim_start().starts_with("tree ")
+                }) {
+                    reparse_differed += 1;
+                    syntax = fresh;
+                    continue;
+                }
+                compared += 1;
+                if got != want {
+                    let line = first_difference.unwrap_or(0);
+                    let context = |s: &str| {
+                        let lines: Vec<_> = s.lines().collect();
+                        let header = lines[..=line].iter().rposition(|l| l.contains("layer ")).unwrap_or(0);
+                        let shown: Vec<_> = lines[line.saturating_sub(3)..(line + 5).min(lines.len())]
+                            .iter()
+                            .map(|l| if l.trim_start().starts_with("tree ") { "  tree (same)" } else { l })
+                            .collect();
+                        format!("{}\n...\n{}", lines[header], shown.join("\n"))
+                    };
+                    panic!(
+                        "seed {seed_index} {language_name} step {step}: incremental update differs from a fresh parse at line {line}\nchanges: {:?}\nincremental:\n{}\nfresh:\n{}",
+                        transaction.changes(),
+                        context(&got),
+                        context(&want)
+                    );
+                }
+            }
+        }
+        }
+        assert!(
+            compared > 4 * reparse_differed,
+            "too few steps compared: {compared}, reparses differed: {reparse_differed}"
         );
     }
 
