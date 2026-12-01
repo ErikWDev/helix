@@ -12,6 +12,7 @@ use helix_core::indent::MAX_INDENT;
 use helix_core::line_ending;
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
+use helix_view::{align_view, Align};
 use helix_view::editor::{CloseError, ConfigEvent};
 use helix_view::expansion;
 
@@ -625,6 +626,33 @@ fn new_file(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> an
 
     cx.editor.new_file(Action::Replace);
 
+    Ok(())
+}
+
+fn follow(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let scrolloff = cx.editor.config().scrolloff;
+    let following = {
+        let (view, doc) = current!(cx.editor);
+        view.follow_output = !view.follow_output;
+        if view.follow_output {
+            // Turning it on takes effect right away, not at the next output: the cursor goes to
+            // the last line and the view to the bottom, the way following keeps them.
+            let end = doc.text().len_chars();
+            doc.set_selection(view.id, Selection::point(end.saturating_sub(1)));
+            view.ensure_cursor_in_view(doc, scrolloff);
+            align_view(doc, view, Align::Bottom);
+        }
+        view.follow_output
+    };
+    cx.editor.set_status(if following {
+        "Following output"
+    } else {
+        "Not following output"
+    });
     Ok(())
 }
 
@@ -3374,6 +3402,18 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         doc: "Create a new scratch buffer.",
         shell: false,
         fun: new_file,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "follow",
+        aliases: &["tail"],
+        doc: "Toggle following the output of a buffer as it arrives. While following, the newest line stays on the bottom row and the view scrolls with the output; moving the cursor elsewhere pauses following until it is back at the last line.",
+        shell: false,
+        fun: follow,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),

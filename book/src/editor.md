@@ -573,6 +573,7 @@ exits on its own, its buffer is closed, or it is killed:
 | --- | --- |
 | `:kill`, `:k` | Kill the command running in this buffer, keeping its output. Outside an output buffer, kill every running command. |
 | `:kill --all`, `-a` | Kill every running command, even from inside an output buffer. |
+| `:follow`, `:tail` | Toggle following the output. While following, the newest line stays on the bottom row and the view scrolls with it, without a gap below the end; while the output is shorter than the window it stays at the top. Moving the cursor elsewhere pauses following until it is back at the last line, and turning it back on jumps there. Each view follows on its own, so an output buffer kept in another split keeps scrolling while you work. |
 
 The buffer is highlighted as the `log` language, so levels like `ERROR` and `warn`, timestamps
 and quoted strings stand out. `editor.run-output-language` picks another language — `text` for

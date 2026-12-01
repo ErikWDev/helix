@@ -8,14 +8,16 @@
 use std::{process::Stdio, time::Duration};
 
 use anyhow::{ensure, Result};
-use helix_core::{Selection, Transaction};
+use helix_core::{Assoc, Range, Selection, Transaction};
 use helix_event::register_hook;
 use helix_stdx::shell::ShellKind;
 use helix_view::{
+    align_view,
     document::DEFAULT_LANGUAGE_NAME,
     editor::{Action, OutputProcess},
     events::DocumentDidClose,
-    DocumentId, Editor, ViewId,
+    view::ViewPosition,
+    Align, DocumentId, Editor, ViewId,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -182,20 +184,49 @@ fn append(editor: &mut Editor, doc_id: DocumentId, text: &str) {
 /// modified: output arriving is not an unsaved edit, and closing the buffer must not need a
 /// `:bc!`.
 fn apply(editor: &mut Editor, doc_id: DocumentId, transaction: Transaction) {
+    // A view whose cursor is at the end of the buffer follows the output; one scrolled back is
+    // left where it is, so output can be read while more is still arriving. `:follow` turns that
+    // off for a view, and jumps to the end when it turns it back on.
+    let (tailing, frozen): (Vec<ViewId>, Vec<(ViewId, Selection, ViewPosition)>) = {
+        let Some(doc) = editor.document(doc_id) else {
+            return;
+        };
+        let end = doc.text().len_chars();
+        let text = doc.text().slice(..);
+        let changes = transaction.changes();
+        let mut tailing = Vec::new();
+        let mut frozen = Vec::new();
+        for (&view_id, selection) in doc.selections().iter() {
+            // The end is the character after the last one, or, when the output ends with a
+            // newline, the newline itself: following keeps the cursor on the last line of text
+            // rather than on the empty line below it.
+            if selection.primary().cursor(text) + 1 < end {
+                continue;
+            }
+            if editor
+                .tree
+                .try_get(view_id)
+                .is_none_or(|view| view.follow_output)
+            {
+                tailing.push(view_id);
+            } else {
+                // Without following, the cursor at the end must stay at the end of the output
+                // that was already there rather than being carried along by the insertion.
+                let mapped = selection.clone().transform(|range| {
+                    Range::new(
+                        changes.map_pos(range.anchor, Assoc::Before),
+                        changes.map_pos(range.head, Assoc::Before),
+                    )
+                });
+                frozen.push((view_id, mapped, doc.view_offset(view_id)));
+            }
+        }
+        (tailing, frozen)
+    };
+
     let Some(doc) = editor.document_mut(doc_id) else {
         return;
     };
-
-    // A view whose cursor is at the end of the buffer follows the output; one scrolled back is
-    // left where it is, so output can be read while more is still arriving.
-    let end = doc.text().len_chars();
-    let tailing: Vec<ViewId> = doc
-        .selections()
-        .iter()
-        .filter(|(_, selection)| selection.primary().cursor(doc.text().slice(..)) >= end)
-        .map(|(&view_id, _)| view_id)
-        .collect();
-
     let Some(&view_id) = doc.selections().keys().next() else {
         return;
     };
@@ -204,8 +235,11 @@ fn apply(editor: &mut Editor, doc_id: DocumentId, transaction: Transaction) {
     doc.apply(&transaction, view_id);
 
     let end = doc.text().len_chars();
-    for view_id in tailing {
-        doc.set_selection(view_id, Selection::point(end));
+    for view_id in &tailing {
+        doc.set_selection(*view_id, Selection::point(end.saturating_sub(1)));
+    }
+    for (view_id, selection, _) in &frozen {
+        doc.set_selection(*view_id, selection.clone());
     }
 
     // Output arriving is not an unsaved edit: commit it so the buffer doesn't count as modified
@@ -216,6 +250,26 @@ fn apply(editor: &mut Editor, doc_id: DocumentId, transaction: Transaction) {
     doc.reset_modified();
 
     editor.sync_views(doc_id);
+
+    // A view that isn't following keeps the position it was left at, even if its cursor is
+    // close enough to the bottom for the scroll margin to have moved it.
+    for (view_id, _, offset) in frozen {
+        if let Some(doc) = editor.documents.get_mut(&doc_id) {
+            doc.set_view_offset(view_id, offset);
+        }
+    }
+
+    // Keep the visible rows full of output: the newest line sits on the bottom row with no gap
+    // below it, and while the output is shorter than the window the view stays at the top.
+    for view_id in tailing {
+        let (Some(doc), Some(view)) = (
+            editor.documents.get_mut(&doc_id),
+            editor.tree.try_get(view_id),
+        ) else {
+            continue;
+        };
+        align_view(doc, view, Align::Bottom);
+    }
 }
 
 /// Reads a command's output until it exits or the buffer is closed.
