@@ -8,16 +8,18 @@
 use std::{process::Stdio, time::Duration};
 
 use anyhow::{ensure, Result};
-use helix_core::{Assoc, Range, Selection, Transaction};
+use helix_core::{
+    char_idx_at_visual_offset, visual_offset_from_anchor, Assoc, Range, Selection, Transaction,
+};
 use helix_event::register_hook;
 use helix_stdx::shell::ShellKind;
 use helix_view::{
-    align_view,
     document::DEFAULT_LANGUAGE_NAME,
     editor::{Action, OutputProcess},
     events::DocumentDidClose,
-    view::ViewPosition,
-    Align, DocumentId, Editor, ViewId,
+    document::Document,
+    view::{View, ViewPosition},
+    DocumentId, Editor, ViewId,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -259,8 +261,10 @@ fn apply(editor: &mut Editor, doc_id: DocumentId, transaction: Transaction) {
         }
     }
 
-    // Keep the visible rows full of output: the newest line sits on the bottom row with no gap
-    // below it, and while the output is shorter than the window the view stays at the top.
+    // Follow the output the way scrolling to the end by hand would: while it fits in the
+    // window it is shown from the top and nothing moves, and once it overflows the last line
+    // keeps the usual margin below it instead of sitting on the very bottom row.
+    let scrolloff = editor.config().scrolloff;
     for view_id in tailing {
         let (Some(doc), Some(view)) = (
             editor.documents.get_mut(&doc_id),
@@ -268,8 +272,51 @@ fn apply(editor: &mut Editor, doc_id: DocumentId, transaction: Transaction) {
         ) else {
             continue;
         };
-        align_view(doc, view, Align::Bottom);
+        keep_at_end(doc, view, view_id, scrolloff);
     }
+}
+
+/// How many rows of the window are left free below the newest line while following. Enough to
+/// show that the output ends here rather than continuing past the bottom of the window, and no
+/// more: a whole scroll margin's worth reads as wasted space on a log.
+const FOLLOW_MARGIN: usize = 2;
+
+/// Puts `view_id`'s view at the end of its document: from the top while the whole thing fits,
+/// and otherwise with a little space below the newest line.
+pub(crate) fn keep_at_end(doc: &mut Document, view: &View, view_id: ViewId, scrolloff: usize) {
+    let margin = scrolloff.clamp(1, FOLLOW_MARGIN) as u16;
+    let offset = {
+        let text = doc.text().slice(..);
+        let viewport = view.inner_area(doc);
+        let text_fmt = doc.text_format(viewport.width, None);
+        let annotations = view.text_annotations(doc, None);
+        let cursor = doc.selection(view_id).primary().cursor(text);
+        let fits = visual_offset_from_anchor(
+            text,
+            0,
+            cursor,
+            &text_fmt,
+            &annotations,
+            viewport.height as usize,
+        )
+        .is_ok();
+        if fits {
+            ViewPosition::default()
+        } else {
+            let mut offset = doc.view_offset(view_id);
+            let above = viewport.height.saturating_sub(1).saturating_sub(margin) as isize;
+            (offset.anchor, offset.vertical_offset) = char_idx_at_visual_offset(
+                text,
+                cursor,
+                -above,
+                0,
+                &text_fmt,
+                &annotations,
+            );
+            offset
+        }
+    };
+    doc.set_view_offset(view_id, offset);
 }
 
 /// Reads a command's output until it exits or the buffer is closed.

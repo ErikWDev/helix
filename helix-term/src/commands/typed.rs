@@ -12,7 +12,6 @@ use helix_core::indent::MAX_INDENT;
 use helix_core::line_ending;
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
-use helix_view::{align_view, Align};
 use helix_view::editor::{CloseError, ConfigEvent};
 use helix_view::expansion;
 
@@ -629,24 +628,28 @@ fn new_file(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> an
     Ok(())
 }
 
-fn follow(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+fn follow(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
     }
 
-    let scrolloff = cx.editor.config().scrolloff;
-    let following = {
-        let (view, doc) = current!(cx.editor);
-        view.follow_output = !view.follow_output;
-        if view.follow_output {
+    let following = match args.first() {
+        None | Some("on") => {
             // Turning it on takes effect right away, not at the next output: the cursor goes to
-            // the last line and the view to the bottom, the way following keeps them.
+            // the last line and the view follows it there.
+            let scrolloff = cx.editor.config().scrolloff;
+            let (view, doc) = current!(cx.editor);
+            view.follow_output = true;
             let end = doc.text().len_chars();
             doc.set_selection(view.id, Selection::point(end.saturating_sub(1)));
-            view.ensure_cursor_in_view(doc, scrolloff);
-            align_view(doc, view, Align::Bottom);
+            output::keep_at_end(doc, view, view.id, scrolloff);
+            true
         }
-        view.follow_output
+        Some("off") => {
+            view_mut!(cx.editor).follow_output = false;
+            false
+        }
+        Some(mode) => bail!("Expected `on` or `off`, not `{mode}`"),
     };
     cx.editor.set_status(if following {
         "Following output"
@@ -3411,12 +3414,12 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "follow",
         aliases: &["tail"],
-        doc: "Toggle following the output of a buffer as it arrives. While following, the newest line stays on the bottom row and the view scrolls with the output; moving the cursor elsewhere pauses following until it is back at the last line.",
+        doc: "Follow the output of a buffer as it arrives, jumping to the end. While following, the view scrolls with the output, leaving a line or two below the newest line so the end of the output stays visible; moving the cursor elsewhere pauses following until it is back at the last line. `:follow off` stops following.",
         shell: false,
         fun: follow,
-        completer: CommandCompleter::none(),
+        completer: CommandCompleter::positional(&[completers::on_off]),
         signature: Signature {
-            positionals: (0, Some(0)),
+            positionals: (0, Some(1)),
             ..Signature::DEFAULT
         },
     },
