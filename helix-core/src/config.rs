@@ -41,10 +41,63 @@ pub fn user_lang_config() -> Result<Configuration, toml::de::Error> {
     helix_loader::config::user_lang_config()?.try_into()
 }
 
+/// Bump when the shape of [`Configuration`] changes: cached configurations are stored as JSON,
+/// so an outdated one is normally rejected by a deserialization error, but a reordered or
+/// retyped field could decode into the wrong thing.
+const LANG_CONFIG_CACHE_VERSION: u32 = 2;
+
 /// Language configuration loader based on user configured languages.toml.
 pub fn user_lang_loader() -> Result<Loader, LanguageLoaderError> {
+    let config = load_lang_configuration()?;
+    Loader::new(config).map_err(LanguageLoaderError::LoaderError)
+}
+
+/// The merged language configuration, from a cache keyed by everything that goes into it.
+///
+/// Turning `languages.toml` into typed configurations takes about ten milliseconds: parsing the
+/// eight-hundred-language default into a TOML tree, merging the user's file into it, and
+/// converting the result. The merged tree is cached as JSON and read back instead of being
+/// parsed from TOML again; the conversion to typed configurations runs every time, since it is
+/// what compiles the injection regexes, expands auto-pairs and parses LSP settings, and several
+/// of its fields (a compiled regex, for one) cannot be serialized at all.
+fn load_lang_configuration() -> Result<Configuration, LanguageLoaderError> {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    LANG_CONFIG_CACHE_VERSION.hash(&mut hasher);
+    helix_loader::config::default_lang_config_bytes().hash(&mut hasher);
+    for file in [
+        helix_loader::lang_config_file(),
+        helix_loader::workspace_lang_config_file(),
+    ] {
+        std::fs::read(file).ok().hash(&mut hasher);
+    }
+    let path = helix_loader::cache_dir()
+        .join("lang-config")
+        .join(format!("{:016x}.json", hasher.finish()));
+
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(value) = serde_json::from_slice::<toml::Value>(&bytes) {
+            return configuration_from_value(value);
+        }
+    }
+
     let config_val =
         helix_loader::config::user_lang_config().map_err(LanguageLoaderError::DeserializeError)?;
+    if let Ok(bytes) = serde_json::to_vec(&config_val) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&temporary, bytes).is_ok() {
+                let _ = std::fs::rename(temporary, &path);
+            }
+        }
+    }
+    configuration_from_value(config_val)
+}
+
+/// Converts the merged TOML tree into typed configurations, naming the language at fault if one
+/// of them cannot be converted.
+fn configuration_from_value(config_val: toml::Value) -> Result<Configuration, LanguageLoaderError> {
     // Deserializing consumes the config: the error path reloads it to say which language is at
     // fault, rather than cloning the whole TOML tree up front on every launch.
     let config = match config_val.try_into() {
@@ -67,5 +120,5 @@ pub fn user_lang_loader() -> Result<Loader, LanguageLoaderError> {
             return Err(LanguageLoaderError::ConfigError(e, String::new()));
         }
     };
-    Loader::new(config).map_err(LanguageLoaderError::LoaderError)
+    Ok(config)
 }

@@ -30,7 +30,8 @@ use tree_house::{
 use crate::{indent::IndentQuery, tree_sitter, ChangeSet, Language};
 
 pub use tree_house::{
-    highlighter::{Highlight, HighlightEvent, HighlightQuery}, InjectionsQuery,
+    highlighter::{Highlight, HighlightEvent, HighlightQuery},
+    InjectionsQuery, QueryAnalysisStore,
     query_iter::{CapturedMatch, QueryIterEvent, QueryMatchIter, QueryMatchIterEvent},
     Error as HighlighterError, LanguageLoader, TreeCursor, TREE_SITTER_MATCH_LIMIT,
 };
@@ -81,6 +82,7 @@ impl LanguageData {
         };
         let context = || format!("Failed to compile highlights for '{name}'");
 
+        let store = AnalysisStore::new(&parser_name);
         let highlight_key = (parser_name.clone(), highlights, locals.clone());
         let highlight = {
             let mut cache = loader.highlight_cache.lock().unwrap();
@@ -88,8 +90,13 @@ impl LanguageData {
                 Some(compiled) => Arc::clone(compiled),
                 None => {
                     let compiled = Arc::new(
-                        HighlightQuery::new(grammar, &highlight_key.1, &highlight_key.2)
-                            .with_context(context)?,
+                        HighlightQuery::new_with_store(
+                            grammar,
+                            &highlight_key.1,
+                            &highlight_key.2,
+                            &store,
+                        )
+                        .with_context(context)?,
                     );
                     cache.insert(highlight_key, Arc::clone(&compiled));
                     compiled
@@ -103,8 +110,13 @@ impl LanguageData {
                 Some(compiled) => Arc::clone(compiled),
                 None => {
                     let compiled = Arc::new(
-                        InjectionsQuery::new(grammar, &injection_key.1, &injection_key.2)
-                            .with_context(context)?,
+                        InjectionsQuery::new_with_store(
+                            grammar,
+                            &injection_key.1,
+                            &injection_key.2,
+                            &store,
+                        )
+                        .with_context(context)?,
                     );
                     cache.insert(injection_key, Arc::clone(&compiled));
                     compiled
@@ -320,6 +332,62 @@ pub struct Loader {
 }
 
 type SyntaxCacheKey = (String, String, String);
+
+/// Keeps tree-sitter's query analysis on disk, keyed by the grammar library it was computed
+/// against and the query text. It is a pure function of those two and costs tens of milliseconds
+/// on large grammars, which is most of the time it takes to start highlighting a file.
+struct AnalysisStore {
+    grammar: String,
+    library: Option<(u64, u128)>,
+}
+
+impl AnalysisStore {
+    fn new(grammar: &str) -> Self {
+        let library = helix_loader::grammar::grammar_library_path(grammar)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|meta| {
+                let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((meta.len(), modified.as_nanos()))
+            });
+        Self { grammar: grammar.to_owned(), library }
+    }
+
+    fn path(&self, query: &str) -> std::path::PathBuf {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.grammar.hash(&mut hasher);
+        self.library.hash(&mut hasher);
+        query.hash(&mut hasher);
+        helix_loader::cache_dir()
+            .join("query-analysis")
+            .join(format!("{:016x}.bin", hasher.finish()))
+    }
+}
+
+impl QueryAnalysisStore for AnalysisStore {
+    fn load(&self, _grammar: tree_sitter::Grammar, query: &str) -> Option<Vec<u8>> {
+        let path = self.path(query);
+        let meta = std::fs::metadata(&path).ok()?;
+        if meta.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+
+    fn store(&self, _grammar: tree_sitter::Grammar, query: &str, analysis: &[u8]) {
+        let path = self.path(query);
+        let Some(dir) = path.parent() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        // Written beside the target and moved into place, so that a helix starting at the same
+        // time never reads half a blob.
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&temporary, analysis).is_ok() {
+            let _ = std::fs::rename(temporary, path);
+        }
+    }
+}
 
 pub type LoaderError = globset::Error;
 

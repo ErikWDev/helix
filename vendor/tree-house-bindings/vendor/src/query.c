@@ -1,3 +1,4 @@
+#include <string.h>
 /*
  * On NetBSD, defining standard requirements like this removes symbols
  * from the namespace; however, we need non-standard symbols for
@@ -2976,13 +2977,93 @@ static TSQueryError ts_query__parse_pattern(
   return 0;
 }
 
-TSQuery *ts_query_new(
+#define TS_QUERY_ANALYSIS_MAGIC 0x31514154u
+#define TS_QUERY_ANALYSIS_VERSION 1u
+
+// The analysis below is a pure function of the grammar and the query's source text: it records,
+// per step, whether reaching it guarantees a match, and which patterns can match inside
+// repetitions. It costs tens of milliseconds on large grammars, so callers can have it computed
+// once and store the result next to the query.
+
+static char *ts_query__serialize_analysis(TSQuery *self, uint32_t *length) {
+  uint32_t steps = self->steps.size;
+  uint32_t patterns = self->patterns.size;
+  uint32_t repeats = self->repeat_symbols_with_rootless_patterns.size;
+  uint32_t size = 20 + steps + patterns + 2 * repeats;
+  char *blob = ts_malloc(size);
+  if (!blob) return NULL;
+  uint32_t header[5] = {
+    TS_QUERY_ANALYSIS_MAGIC, TS_QUERY_ANALYSIS_VERSION, steps, patterns, repeats,
+  };
+  memcpy(blob, header, 20);
+  char *cursor = blob + 20;
+  for (uint32_t i = 0; i < steps; i++) {
+    QueryStep *step = array_get(&self->steps, i);
+    uint8_t flags = 0;
+    if (step->root_pattern_guaranteed) flags |= 1;
+    if (step->parent_pattern_guaranteed) flags |= 2;
+    if (step->contains_captures) flags |= 4;
+    *cursor++ = (char)flags;
+  }
+  for (uint32_t i = 0; i < patterns; i++) {
+    QueryPattern *pattern = array_get(&self->patterns, i);
+    *cursor++ = pattern->is_non_local ? 1 : 0;
+  }
+  for (uint32_t i = 0; i < repeats; i++) {
+    uint16_t symbol = *array_get(&self->repeat_symbols_with_rootless_patterns, i);
+    memcpy(cursor, &symbol, 2);
+    cursor += 2;
+  }
+  *length = size;
+  return blob;
+}
+
+static bool ts_query__apply_analysis(TSQuery *self, const char *blob, uint32_t length) {
+  if (!blob || length < 20) return false;
+  uint32_t header[5];
+  memcpy(header, blob, 20);
+  if (
+    header[0] != TS_QUERY_ANALYSIS_MAGIC ||
+    header[1] != TS_QUERY_ANALYSIS_VERSION ||
+    header[2] != self->steps.size ||
+    header[3] != self->patterns.size
+  ) return false;
+  uint32_t steps = header[2], patterns = header[3], repeats = header[4];
+  if (length != 20 + steps + patterns + 2 * repeats) return false;
+
+  const char *cursor = blob + 20;
+  for (uint32_t i = 0; i < steps; i++) {
+    QueryStep *step = array_get(&self->steps, i);
+    uint8_t flags = (uint8_t)*cursor++;
+    step->root_pattern_guaranteed = flags & 1;
+    step->parent_pattern_guaranteed = flags & 2;
+    step->contains_captures = flags & 4;
+  }
+  for (uint32_t i = 0; i < patterns; i++) {
+    array_get(&self->patterns, i)->is_non_local = (*cursor++) & 1;
+  }
+  for (uint32_t i = 0; i < repeats; i++) {
+    uint16_t symbol;
+    memcpy(&symbol, cursor, 2);
+    cursor += 2;
+    array_push(&self->repeat_symbols_with_rootless_patterns, symbol);
+  }
+  return true;
+}
+
+static TSQuery *ts_query__new(
   const TSLanguage *language,
   const char *source,
   uint32_t source_len,
+  const char *cached_analysis,
+  uint32_t cached_analysis_len,
   uint32_t *error_offset,
-  TSQueryError *error_type
+  TSQueryError *error_type,
+  char **out_analysis,
+  uint32_t *out_analysis_len
 ) {
+  if (out_analysis) *out_analysis = NULL;
+  if (out_analysis_len) *out_analysis_len = 0;
   if (
     !language ||
     language->abi_version > TREE_SITTER_LANGUAGE_VERSION ||
@@ -3148,14 +3229,50 @@ TSQuery *ts_query_new(
     }
   }
 
-  if (!ts_query__analyze_patterns(self, error_offset)) {
-    *error_type = TSQueryErrorStructure;
-    ts_query_delete(self);
-    return NULL;
+  if (!ts_query__apply_analysis(self, cached_analysis, cached_analysis_len)) {
+    if (!ts_query__analyze_patterns(self, error_offset)) {
+      *error_type = TSQueryErrorStructure;
+      ts_query_delete(self);
+      return NULL;
+    }
+    if (out_analysis) {
+      *out_analysis = ts_query__serialize_analysis(self, out_analysis_len);
+    }
   }
 
   array_delete(&self->string_buffer);
   return self;
+}
+
+TSQuery *ts_query_new(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type
+) {
+  return ts_query__new(language, source, source_len, NULL, 0, error_offset, error_type, NULL, NULL);
+}
+
+TSQuery *ts_query_new_with_analysis(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  const char *cached_analysis,
+  uint32_t cached_analysis_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type,
+  char **out_analysis,
+  uint32_t *out_analysis_len
+) {
+  return ts_query__new(
+    language, source, source_len, cached_analysis, cached_analysis_len,
+    error_offset, error_type, out_analysis, out_analysis_len
+  );
+}
+
+void ts_query_free_analysis_buffer(void *buffer) {
+  ts_free(buffer);
 }
 
 void ts_query_delete(TSQuery *self) {

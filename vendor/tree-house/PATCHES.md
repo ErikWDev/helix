@@ -43,6 +43,24 @@ scratch (`HELIX_SYNTAX_SEEDS=n` runs more sequences). Steps where tree-sitter's 
 reparse produces a different tree than a fresh parse, which it does not promise to avoid once
 error recovery is involved, are skipped, since every query result follows from the tree.
 
+## Precompiled query analysis (`vendor/tree-house-bindings`)
+
+Compiling a tree-sitter query makes the library scan the grammar's entire parse table to work
+out which steps are guaranteed to match and which patterns can occur inside repetitions. On a
+large grammar that is tens of milliseconds per query, and it is a pure function of the grammar
+and the query text.
+
+`ts_query_new_with_analysis` accepts analysis computed earlier and, when it computes one, hands
+it back in a small binary blob (flags per step, flags per pattern, and the repetition symbols).
+`Query::new_with_analysis` exposes this in Rust, and `tree_house::QueryAnalysisStore` is the hook
+helix uses to keep the blobs in `~/.cache/helix/query-analysis`, keyed by the grammar library's
+size and modification time plus the query text. Queries that only `inherits` another's text (or
+repeat it) share the same blob, and a changed query or rebuilt grammar simply misses the cache
+and is recomputed.
+
+Measured on this machine with the mylang4 grammar (14735 parse states): highlights query
+compilation 104ms cold, 1ms from the cache; injections 28ms → 1ms.
+
 ## Bindings (`vendor/tree-house-bindings`)
 
 - `Tree::changed_ranges` wraps `ts_tree_get_changed_ranges`.

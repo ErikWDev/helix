@@ -35,7 +35,7 @@ default = ["git", "mimalloc", "image"]
 unicode-lines = ["helix-core/unicode-lines", "helix-view/unicode-lines"]
 integration = ["helix-event/integration_test"]
 git = ["helix-vcs/git"]
-mimalloc = ["dep:mimalloc"]
+mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 image = ["dep:image", "dep:png"]
 
 [[bin]]
@@ -89,6 +89,7 @@ serde = { version = "1.0", features = ["derive"] }
 
 dashmap = "6.2"
 mimalloc = { version = "0.1.52", optional = true }
+libmimalloc-sys = { version = "0.1.49", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "qoi", "tga", "ico"], optional = true }
 png = { version = "0.18", optional = true }
 

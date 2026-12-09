@@ -10,6 +10,7 @@ use tree_sitter::{IncompatibleGrammarError, Node, Tree};
 
 pub use crate::config::{read_query, LanguageConfig, LanguageLoader};
 pub use crate::injections_query::{InjectionLanguageMarker, InjectionsQuery};
+pub use crate::query::QueryAnalysisStore;
 use crate::parse::LayerUpdateFlags;
 pub use crate::query_iter::{CapturedMatch, QueryMatchIter, QueryMatchIterEvent};
 pub use crate::tree_cursor::TreeCursor;
@@ -22,6 +23,7 @@ pub mod highlighter;
 mod incremental;
 mod injections_query;
 mod parse;
+pub mod query;
 #[cfg(all(test, feature = "fixtures"))]
 mod tests;
 // mod pretty_print;

@@ -21,6 +21,30 @@ pub use query_cursor::{InactiveQueryCursor, MatchedNode, MatchedNodeIdx, QueryCu
 pub use tree::{InputEdit, Tree};
 pub use tree_cursor::TreeCursor;
 
+/// Replaces the allocator the tree-sitter runtime uses for everything it allocates.
+///
+/// # Safety
+///
+/// Must be called before any other tree-sitter function, and the four functions must have
+/// C `malloc`/`calloc`/`realloc`/`free` semantics.
+pub unsafe fn set_allocator(
+    malloc: unsafe extern "C" fn(usize) -> *mut std::ffi::c_void,
+    calloc: unsafe extern "C" fn(usize, usize) -> *mut std::ffi::c_void,
+    realloc: unsafe extern "C" fn(*mut std::ffi::c_void, usize) -> *mut std::ffi::c_void,
+    free: unsafe extern "C" fn(*mut std::ffi::c_void),
+) {
+    unsafe { ts_set_allocator(malloc, calloc, realloc, free) }
+}
+
+extern "C" {
+    fn ts_set_allocator(
+        malloc: unsafe extern "C" fn(usize) -> *mut std::ffi::c_void,
+        calloc: unsafe extern "C" fn(usize, usize) -> *mut std::ffi::c_void,
+        realloc: unsafe extern "C" fn(*mut std::ffi::c_void, usize) -> *mut std::ffi::c_void,
+        free: unsafe extern "C" fn(*mut std::ffi::c_void),
+    );
+}
+
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Point {

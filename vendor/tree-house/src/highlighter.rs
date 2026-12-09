@@ -7,6 +7,7 @@ use std::ops::RangeBounds;
 use std::slice;
 use std::sync::Arc;
 
+use crate::query::{compile_query, QueryAnalysisStore};
 use crate::config::{LanguageConfig, LanguageLoader};
 use crate::locals::ScopeCursor;
 use crate::query_iter::{MatchedNode, QueryIter, QueryIterEvent, QueryLoader};
@@ -42,6 +43,17 @@ impl HighlightQuery {
         highlight_query_text: &str,
         local_query_text: &str,
     ) -> Result<Self, query::ParseError> {
+        Self::new_with_store(grammar, highlight_query_text, local_query_text, &())
+    }
+
+    /// Like [`Self::new`], keeping the analysis computed for this query in `store` so a later
+    /// compile of the same query doesn't have to recompute it.
+    pub fn new_with_store(
+        grammar: Grammar,
+        highlight_query_text: &str,
+        local_query_text: &str,
+        store: &dyn QueryAnalysisStore,
+    ) -> Result<Self, query::ParseError> {
         // Concatenate the highlights and locals queries.
         let mut query_source =
             String::with_capacity(highlight_query_text.len() + local_query_text.len());
@@ -49,7 +61,7 @@ impl HighlightQuery {
         query_source.push_str(local_query_text);
 
         let mut non_local_patterns = HashSet::new();
-        let mut query = Query::new(grammar, &query_source, |pattern, predicate| {
+        let mut query = compile_query(grammar, &query_source, store, |pattern, predicate| {
             match predicate {
                 // Allow the `(#set! local.scope-inherits <bool>)` property to be parsed.
                 // This information is not used by this query though, it's used in the

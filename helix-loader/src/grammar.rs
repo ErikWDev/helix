@@ -71,13 +71,18 @@ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn get_language(name: &str) -> Result<Option<Grammar>> {
+pub fn grammar_library_path(name: &str) -> Option<PathBuf> {
     let mut rel_library_path = PathBuf::new().join("grammars").join(name);
     rel_library_path.set_extension(DYLIB_EXTENSION);
     let library_path = crate::runtime_file(&rel_library_path);
-    if !library_path.exists() {
+    library_path.exists().then_some(library_path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn get_language(name: &str) -> Result<Option<Grammar>> {
+    let Some(library_path) = grammar_library_path(name) else {
         return Ok(None);
-    }
+    };
 
     let grammar = unsafe { Grammar::new(name, &library_path) }?;
     Ok(Some(grammar))
@@ -514,6 +519,34 @@ fn build_grammar(
     build_tree_sitter_library(&path, grammar, target, force)
 }
 
+/// Writes a copy of `path` without tree-sitter's optimization-disabling pragmas, if it has any.
+fn stripped_parser(path: &Path) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
+    let source = std::fs::read(path)?;
+    let mut stripped = Vec::with_capacity(source.len());
+    let mut changed = false;
+    for line in source.split_inclusive(|byte| *byte == b'\n') {
+        let trimmed = String::from_utf8_lossy(line);
+        let trimmed = trimmed.trim_start();
+        if trimmed.starts_with("#pragma GCC optimize")
+            || trimmed.starts_with("#pragma clang optimize")
+            || trimmed.starts_with("#pragma optimize(")
+        {
+            changed = true;
+            continue;
+        }
+        stripped.extend_from_slice(line);
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("helix-parser-")
+        .tempdir()?;
+    let path = dir.path().join("parser.c");
+    std::fs::write(&path, stripped)?;
+    Ok(Some((dir, path)))
+}
+
 fn build_tree_sitter_library(
     src_path: &Path,
     grammar: GrammarConfiguration,
@@ -521,7 +554,13 @@ fn build_tree_sitter_library(
     force: bool,
 ) -> Result<BuildStatus> {
     let header_path = src_path;
-    let parser_path = src_path.join("parser.c");
+    // tree-sitter's generator wraps the whole generated parser and lexer in a pragma that turns
+    // optimization off. Compiled as shipped, the hottest code in the editor runs as if by an
+    // unoptimized build: the same grammar parses about twice as fast without it.
+    let (_stripped_dir, parser_path) = match stripped_parser(src_path.join("parser.c").as_path())? {
+        Some((dir, path)) => (Some(dir), path),
+        None => (None, src_path.join("parser.c")),
+    };
     let mut scanner_path = src_path.join("scanner.c");
 
     let scanner_path = if scanner_path.exists() {
@@ -540,6 +579,14 @@ fn build_tree_sitter_library(
         .join("grammars");
     let mut library_path = parser_lib_path.join(&grammar.grammar_id);
     library_path.set_extension(DYLIB_EXTENSION);
+    // Compiled beside the real library and moved into place on success, so that a grammar that
+    // fails to build (or an editor loading it concurrently) never sees a half-written library.
+    let mut build_name = library_path
+        .file_name()
+        .expect("grammar libraries have a file name")
+        .to_os_string();
+    build_name.push(format!(".{}.tmp", std::process::id()));
+    let build_path = library_path.with_file_name(build_name);
 
     // if we are running inside a buildscript emit cargo metadata
     // to detect if we are running from a buildscript check some env variables
@@ -637,7 +684,7 @@ fn build_tree_sitter_library(
         command
             .arg(parser_path)
             .arg("/link")
-            .arg(format!("/out:{}", library_path.to_str().unwrap()));
+            .arg(format!("/out:{}", build_path.to_str().unwrap()));
     } else {
         #[cfg(not(windows))]
         command.arg("-fPIC");
@@ -649,7 +696,7 @@ fn build_tree_sitter_library(
             .arg("-I")
             .arg(header_path)
             .arg("-o")
-            .arg(&library_path);
+            .arg(&build_path);
 
         if let Some(scanner_path) = scanner_path.as_ref() {
             if scanner_path.extension() == Some("c".as_ref()) {
@@ -705,12 +752,15 @@ fn build_tree_sitter_library(
         .output()
         .context("Failed to execute C/C++ compiler")?;
     if !output.status.success() {
+        let _ = std::fs::remove_file(&build_path);
         return Err(anyhow!(
             "Parser compilation failed.\nStdout: {}\nStderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    std::fs::rename(&build_path, &library_path)
+        .context("Failed to move the compiled grammar into place")?;
 
     Ok(BuildStatus::Built)
 }

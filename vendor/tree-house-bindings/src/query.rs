@@ -83,8 +83,23 @@ impl Query {
     pub fn new(
         grammar: Grammar,
         source: &str,
-        mut custom_predicate: impl FnMut(Pattern, UserPredicate) -> Result<(), InvalidPredicateError>,
+        custom_predicate: impl FnMut(Pattern, UserPredicate) -> Result<(), InvalidPredicateError>,
     ) -> Result<Self, ParseError> {
+        Self::new_with_analysis(grammar, source, None, custom_predicate).map(|(query, _)| query)
+    }
+
+    /// Compiles a query, reusing analysis computed when the same query was compiled before.
+    ///
+    /// The analysis is a pure function of the grammar and the query text, but computing it walks
+    /// the grammar's whole parse table and costs tens of milliseconds on large grammars. Passing
+    /// it back in avoids that; when no (or no matching) analysis is given, the returned `Some`
+    /// holds a new one to keep for next time.
+    pub fn new_with_analysis(
+        grammar: Grammar,
+        source: &str,
+        cached_analysis: Option<&[u8]>,
+        mut custom_predicate: impl FnMut(Pattern, UserPredicate) -> Result<(), InvalidPredicateError>,
+    ) -> Result<(Self, Option<Vec<u8>>), ParseError> {
         assert!(
             source.len() <= i32::MAX as usize,
             "TreeSitter queries must be smaller then 2 GiB (is {})",
@@ -93,15 +108,24 @@ impl Query {
         let mut error_offset = 0u32;
         let mut error_kind = RawQueryError::None;
         let bytes = source.as_bytes();
+        let (cached, cached_len) = cached_analysis
+            .map(|analysis| (analysis.as_ptr().cast::<std::ffi::c_char>(), analysis.len() as u32))
+            .unwrap_or((std::ptr::null(), 0));
+        let mut analysis = std::ptr::null_mut();
+        let mut analysis_len = 0u32;
 
         // Compile the query.
         let ptr = unsafe {
-            ts_query_new(
+            ts_query_new_with_analysis(
                 grammar,
                 bytes.as_ptr(),
                 bytes.len() as u32,
+                cached,
+                cached_len,
                 &mut error_offset,
                 &mut error_kind,
+                &mut analysis,
+                &mut analysis_len,
             )
         };
 
@@ -212,7 +236,16 @@ impl Query {
             })
             .collect();
         query.patterns = patterns?;
-        Ok(query)
+        let analysis = if analysis.is_null() {
+            None
+        } else {
+            let owned = unsafe {
+                std::slice::from_raw_parts(analysis.cast::<u8>(), analysis_len as usize).to_vec()
+            };
+            unsafe { ts_query_free_analysis_buffer(analysis.cast()) };
+            Some(owned)
+        };
+        Ok((query, analysis))
     }
 
     #[inline]
@@ -487,13 +520,19 @@ extern "C" {
     /// about the problem: 1. The byte offset of the error is written to
     /// the `error_offset` parameter. 2. The type of error is written to the
     /// `error_type` parameter.
-    fn ts_query_new(
+    fn ts_query_new_with_analysis(
         grammar: Grammar,
         source: *const u8,
         source_len: u32,
+        cached_analysis: *const std::ffi::c_char,
+        cached_analysis_len: u32,
         error_offset: &mut u32,
         error_type: &mut RawQueryError,
+        out_analysis: &mut *mut std::ffi::c_char,
+        out_analysis_len: &mut u32,
     ) -> Option<NonNull<QueryData>>;
+
+    fn ts_query_free_analysis_buffer(buffer: *mut std::ffi::c_void);
 
     /// Delete a query, freeing all of the memory that it used.
     fn ts_query_delete(query: NonNull<QueryData>);

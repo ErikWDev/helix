@@ -11,6 +11,7 @@ use ropey::RopeSlice;
 
 use crate::config::{LanguageConfig, LanguageLoader};
 use crate::incremental::{self, EditMap, Reach};
+use crate::query::{compile_query, QueryAnalysisStore};
 use crate::highlighter::Highlight;
 use crate::locals::Locals;
 use crate::parse::LayerUpdateFlags;
@@ -108,6 +109,17 @@ impl InjectionsQuery {
         injection_query_text: &str,
         local_query_text: &str,
     ) -> Result<Self, query::ParseError> {
+        Self::new_with_store(grammar, injection_query_text, local_query_text, &())
+    }
+
+    /// Like [`Self::new`], keeping the analysis computed for these queries in `store` so a later
+    /// compile of them doesn't have to recompute it.
+    pub fn new_with_store(
+        grammar: Grammar,
+        injection_query_text: &str,
+        local_query_text: &str,
+        store: &dyn QueryAnalysisStore,
+    ) -> Result<Self, query::ParseError> {
         let mut query_source =
             String::with_capacity(injection_query_text.len() + local_query_text.len());
         query_source.push_str(injection_query_text);
@@ -115,7 +127,7 @@ impl InjectionsQuery {
 
         let mut injection_properties: HashMap<Pattern, InjectionProperties> = HashMap::new();
         let mut not_scope_inherits = HashSet::new();
-        let injection_query = Query::new(grammar, injection_query_text, |pattern, predicate| {
+        let injection_query = compile_query(grammar, injection_query_text, store, |pattern, predicate| {
             match predicate {
                 // injections
                 UserPredicate::SetProperty {
@@ -150,7 +162,7 @@ impl InjectionsQuery {
             }
             Ok(())
         })?;
-        let mut local_query = Query::new(grammar, local_query_text, |pattern, predicate| {
+        let mut local_query = compile_query(grammar, local_query_text, store, |pattern, predicate| {
             match predicate {
                 UserPredicate::SetProperty {
                     key: "local.scope-inherits",

@@ -913,6 +913,29 @@ TSQuery *ts_query_new(
 );
 
 /**
+ * Create a query, reusing analysis computed by a previous call if `cached_analysis` is given.
+ *
+ * The analysis records which query steps are guaranteed to match and which patterns can occur
+ * inside repetitions. It depends only on the language and the query source, so it can be stored
+ * and passed back in later processes instead of recomputed. When it is not given (or does not
+ * match the query), `out_analysis` receives a newly allocated buffer holding it, which must be
+ * freed with `ts_query_free_analysis_buffer`.
+ */
+TSQuery *ts_query_new_with_analysis(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  const char *cached_analysis,
+  uint32_t cached_analysis_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type,
+  char **out_analysis,
+  uint32_t *out_analysis_len
+);
+
+void ts_query_free_analysis_buffer(void *buffer);
+
+/**
  * Delete a query, freeing all of the memory that it used.
  */
 void ts_query_delete(TSQuery *self);

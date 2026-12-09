@@ -1699,6 +1699,7 @@ dependencies = [
  "indexmap",
  "indoc",
  "libc",
+ "libmimalloc-sys",
  "log",
  "mimalloc",
  "nucleo",
