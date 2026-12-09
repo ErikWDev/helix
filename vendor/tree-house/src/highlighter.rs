@@ -37,7 +37,7 @@ pub struct HighlightQuery {
 }
 
 impl HighlightQuery {
-    pub(crate) fn new(
+    pub fn new(
         grammar: Grammar,
         highlight_query_text: &str,
         local_query_text: &str,

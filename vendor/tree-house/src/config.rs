@@ -7,12 +7,13 @@ use crate::injections_query::{InjectionLanguageMarker, InjectionsQuery};
 use crate::Language;
 
 use std::fmt::Write;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct LanguageConfig {
     pub grammar: Grammar,
-    pub highlight_query: HighlightQuery,
-    pub injection_query: InjectionsQuery,
+    pub highlight_query: Arc<HighlightQuery>,
+    pub injection_query: Arc<InjectionsQuery>,
 }
 
 impl LanguageConfig {
@@ -25,15 +26,24 @@ impl LanguageConfig {
         // NOTE: the injection queries are parsed first since the local query is passed as-is
         // to `Query::new` in `InjectionsQuery::new`. This ensures that the more readable error
         // bubbles up first if the locals queries have an issue.
-        let injection_query =
-            InjectionsQuery::new(grammar, injection_query_text, local_query_text)?;
-        let highlight_query = HighlightQuery::new(grammar, highlight_query_text, local_query_text)?;
+        Ok(Self::from_parts(
+            grammar,
+            Arc::new(InjectionsQuery::new(grammar, injection_query_text, local_query_text)?),
+            Arc::new(HighlightQuery::new(grammar, highlight_query_text, local_query_text)?),
+        ))
+    }
 
-        Ok(Self {
+    /// Builds a config from queries that may be shared with another language.
+    pub fn from_parts(
+        grammar: Grammar,
+        injection_query: Arc<InjectionsQuery>,
+        highlight_query: Arc<HighlightQuery>,
+    ) -> Self {
+        Self {
             grammar,
             highlight_query,
             injection_query,
-        })
+        }
     }
 
     pub fn configure(&self, mut f: impl FnMut(&str) -> Option<Highlight>) {

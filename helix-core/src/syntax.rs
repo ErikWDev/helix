@@ -30,7 +30,7 @@ use tree_house::{
 use crate::{indent::IndentQuery, tree_sitter, ChangeSet, Language};
 
 pub use tree_house::{
-    highlighter::{Highlight, HighlightEvent},
+    highlighter::{Highlight, HighlightEvent, HighlightQuery}, InjectionsQuery,
     query_iter::{CapturedMatch, QueryIterEvent, QueryMatchIter, QueryMatchIterEvent},
     Error as HighlighterError, LanguageLoader, TreeCursor, TREE_SITTER_MATCH_LIMIT,
 };
@@ -38,7 +38,7 @@ pub use tree_house::{
 #[derive(Debug)]
 pub struct LanguageData {
     config: Arc<LanguageConfiguration>,
-    syntax: OnceLock<Option<SyntaxConfig>>,
+    syntax: OnceLock<Option<Arc<SyntaxConfig>>>,
     indent_query: OnceLock<Option<IndentQuery>>,
     textobject_query: OnceLock<Option<TextObjectQuery>>,
     tag_query: OnceLock<Option<TagQuery>>,
@@ -66,24 +66,53 @@ impl LanguageData {
     pub fn compile_syntax_config(
         config: &LanguageConfiguration,
         loader: &Loader,
-    ) -> Result<Option<SyntaxConfig>> {
+    ) -> Result<Option<Arc<SyntaxConfig>>> {
         let name = &config.language_id;
-        let parser_name = config.grammar.as_deref().unwrap_or(name);
-        let Some(grammar) = get_language(parser_name)? else {
+        let parser_name = config.grammar.as_deref().unwrap_or(name).to_owned();
+        // `inherits` splices another language's query text in, which can leave whitespace
+        // around it; trimmed, an inheriting language's text matches the inherited one exactly
+        // and its compiled query can be shared.
+        let highlights = read_query(name, "highlights.scm").trim().to_owned();
+        let injections = read_query(name, "injections.scm").trim().to_owned();
+        let locals = read_query(name, "locals.scm").trim().to_owned();
+        let Some(grammar) = get_language(&parser_name)? else {
             log::info!("Skipping syntax config for '{name}' because the parser's shared library does not exist");
             return Ok(None);
         };
-        let highlight_query_text = read_query(name, "highlights.scm");
-        let injection_query_text = read_query(name, "injections.scm");
-        let local_query_text = read_query(name, "locals.scm");
-        let config = SyntaxConfig::new(
-            grammar,
-            &highlight_query_text,
-            &injection_query_text,
-            &local_query_text,
-        )
-        .with_context(|| format!("Failed to compile highlights for '{name}'"))?;
+        let context = || format!("Failed to compile highlights for '{name}'");
 
+        let highlight_key = (parser_name.clone(), highlights, locals.clone());
+        let highlight = {
+            let mut cache = loader.highlight_cache.lock().unwrap();
+            match cache.get(&highlight_key) {
+                Some(compiled) => Arc::clone(compiled),
+                None => {
+                    let compiled = Arc::new(
+                        HighlightQuery::new(grammar, &highlight_key.1, &highlight_key.2)
+                            .with_context(context)?,
+                    );
+                    cache.insert(highlight_key, Arc::clone(&compiled));
+                    compiled
+                }
+            }
+        };
+        let injection_key = (parser_name, injections, locals);
+        let injection = {
+            let mut cache = loader.injection_cache.lock().unwrap();
+            match cache.get(&injection_key) {
+                Some(compiled) => Arc::clone(compiled),
+                None => {
+                    let compiled = Arc::new(
+                        InjectionsQuery::new(grammar, &injection_key.1, &injection_key.2)
+                            .with_context(context)?,
+                    );
+                    cache.insert(injection_key, Arc::clone(&compiled));
+                    compiled
+                }
+            }
+        };
+
+        let config = Arc::new(SyntaxConfig::from_parts(grammar, injection, highlight));
         reconfigure_highlights(&config, &loader.scopes());
 
         Ok(Some(config))
@@ -99,7 +128,7 @@ impl LanguageData {
                     .ok()
                     .flatten()
             })
-            .as_ref()
+            .as_deref()
     }
 
     /// Compiles the indents.scm query for a language.
@@ -275,10 +304,22 @@ pub struct Loader {
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
-    languages_glob_matcher: FileTypeGlobMatcher,
+    file_type_globs: Vec<FileTypeGlob>,
+    /// Built on first use: compiling hundreds of globs costs more than most launches ever
+    /// spend matching one, since almost every file is found by its extension.
+    languages_glob_matcher: std::sync::OnceLock<FileTypeGlobMatcher>,
     language_server_configs: HashMap<String, LanguageServerConfiguration>,
     scopes: ArcSwap<Vec<String>>,
+    /// Compiled queries by the grammar and text they were compiled from. A language that only
+    /// adds a few patterns to another's (often just `inherits` it) otherwise compiles the same
+    /// large query over again, which costs tens of milliseconds on every launch that opens a
+    /// file in it. Highlights and injections are shared separately since a language often
+    /// inherits one and replaces the other.
+    highlight_cache: std::sync::Mutex<foldhash::HashMap<SyntaxCacheKey, Arc<HighlightQuery>>>,
+    injection_cache: std::sync::Mutex<foldhash::HashMap<SyntaxCacheKey, Arc<InjectionsQuery>>>,
 }
+
+type SyntaxCacheKey = (String, String, String);
 
 pub type LoaderError = globset::Error;
 
@@ -314,9 +355,12 @@ impl Loader {
             languages,
             languages_by_extension,
             languages_by_shebang,
-            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
+            file_type_globs,
+            languages_glob_matcher: std::sync::OnceLock::new(),
             language_server_configs: config.language_server,
             scopes: ArcSwap::from_pointee(Vec::new()),
+            highlight_cache: Default::default(),
+            injection_cache: Default::default(),
         })
     }
 
@@ -374,16 +418,20 @@ impl Loader {
     }
 
     pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
-        // Find all the language configurations that match this file name
-        // or a suffix of the file name.
-
-        // TODO: content_regex handling conflict resolution
-        self.languages_glob_matcher
-            .language_for_path(path)
+        // An extension is an exact lookup; only fall back to the globs (and to compiling them)
+        // for names that have none.
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .and_then(|extension| self.languages_by_extension.get(extension).copied())
             .or_else(|| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .and_then(|extension| self.languages_by_extension.get(extension).copied())
+                self.languages_glob_matcher
+                    .get_or_init(|| {
+                        FileTypeGlobMatcher::new(self.file_type_globs.clone()).unwrap_or_else(|err| {
+                            log::error!("Failed to compile file type globs: {err}");
+                            FileTypeGlobMatcher::default()
+                        })
+                    })
+                    .language_for_path(path)
             })
     }
 
@@ -459,7 +507,7 @@ impl LanguageLoader for Loader {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FileTypeGlob {
     glob: globset::Glob,
     language: Language,

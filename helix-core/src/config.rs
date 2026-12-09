@@ -45,20 +45,27 @@ pub fn user_lang_config() -> Result<Configuration, toml::de::Error> {
 pub fn user_lang_loader() -> Result<Loader, LanguageLoaderError> {
     let config_val =
         helix_loader::config::user_lang_config().map_err(LanguageLoaderError::DeserializeError)?;
-    let config = config_val.clone().try_into().map_err(|e| {
-        if let Some(languages) = config_val.get("language").and_then(|v| v.as_array()) {
-            for lang in languages.iter() {
-                let res: Result<LanguageConfiguration, _> = lang.clone().try_into();
-                if let Err(inner_err) = res {
-                    let context = match lang.get("name") {
-                        Some(name) => format!("for language {}", name),
-                        None => "for unknown language".to_owned(),
-                    };
-                    return LanguageLoaderError::ConfigError(inner_err, context);
+    // Deserializing consumes the config: the error path reloads it to say which language is at
+    // fault, rather than cloning the whole TOML tree up front on every launch.
+    let config = match config_val.try_into() {
+        Ok(config) => config,
+        Err(e) => {
+            let config_val = helix_loader::config::user_lang_config()
+                .map_err(LanguageLoaderError::DeserializeError)?;
+            if let Some(languages) = config_val.get("language").and_then(|v| v.as_array()) {
+                for lang in languages.iter() {
+                    let res: Result<LanguageConfiguration, _> = lang.clone().try_into();
+                    if let Err(inner_err) = res {
+                        let context = match lang.get("name") {
+                            Some(name) => format!("for language {}", name),
+                            None => "for unknown language".to_owned(),
+                        };
+                        return Err(LanguageLoaderError::ConfigError(inner_err, context));
+                    }
                 }
             }
+            return Err(LanguageLoaderError::ConfigError(e, String::new()));
         }
-        LanguageLoaderError::ConfigError(e, String::new())
-    })?;
+    };
     Loader::new(config).map_err(LanguageLoaderError::LoaderError)
 }
