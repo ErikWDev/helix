@@ -649,6 +649,31 @@ impl<'a> RopeGraphemes<'a> {
 
     fn next_impl(&mut self) -> Option<RopeSlice<'a>> {
         let a = self.cursor.cur_cursor();
+
+        // An ASCII character is a grapheme on its own, unless it could be followed by a
+        // combining mark (all non-ASCII) or is the `\r` of a `\r\n` pair. Code is almost all
+        // ASCII, and the Unicode boundary state machine is most of what this iterator costs,
+        // so take the single-byte grapheme directly when the next byte proves it safe.
+        {
+            let chunk = self.current_chunk;
+            if a >= self.chunk_byte_idx {
+                let offset = a - self.chunk_byte_idx;
+                let bytes = chunk.as_bytes();
+                if let Some(&first) = bytes.get(offset) {
+                    // Control characters always stand alone (GB4/GB5), so no lookahead is
+                    // needed for them; other ASCII characters do unless the next byte is
+                    // ASCII too, in which case it cannot be a combining mark.
+                    let standalone = first != b'\r'
+                        && (first.is_ascii_control()
+                            || bytes.get(offset + 1).is_some_and(u8::is_ascii));
+                    if standalone {
+                        self.cursor.set_cursor(a + 1);
+                        return Some((&chunk[offset..offset + 1]).into());
+                    }
+                }
+            }
+        }
+
         let b;
         loop {
             match self
@@ -788,6 +813,8 @@ impl<'a> Iterator for RopeGraphemeIndices<'a> {
 
 #[cfg(test)]
 mod tests {
+    use ropey::Rope;
+
     use ropey::RopeSlice;
 
     use crate::rope::RopeSliceExt;
@@ -875,5 +902,29 @@ mod tests {
         for byte_idx in (1..emoji_len).chain(emoji_len + 1..end) {
             assert!(!g.is_grapheme_boundary(byte_idx));
         }
+    }
+}
+
+
+#[cfg(test)]
+mod grapheme_tests {
+    use super::RopeSliceExt;
+    use ropey::Rope;
+
+    fn graphemes(text: &str) -> Vec<String> {
+        let rope = Rope::from(text);
+        rope.slice(..).graphemes().map(|g| g.to_string()).collect()
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_segmentation() {
+        assert_eq!(graphemes("abc"), ["a", "b", "c"]);
+        assert_eq!(graphemes("a\r\nb"), ["a", "\r\n", "b"]);
+        assert_eq!(graphemes("a\tb\nc"), ["a", "\t", "b", "\n", "c"]);
+        // A combining mark stays with its base: the fast path must not split it off.
+        assert_eq!(graphemes("e\u{301}x"), ["e\u{301}", "x"]);
+        // Emoji sequences are left to the general path.
+        let emoji = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(graphemes(emoji), [emoji]);
     }
 }

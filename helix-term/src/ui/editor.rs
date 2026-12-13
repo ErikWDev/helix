@@ -117,7 +117,13 @@ impl EditorView {
         }
 
         let syntax_highlighter =
-            Self::doc_syntax_highlighter(doc, view_offset.anchor, inner.height, &loader);
+            Self::doc_syntax_highlighter(
+            doc,
+            view_offset.anchor,
+            inner,
+            view_offset.horizontal_offset,
+            &loader,
+        );
         let mut overlays = Vec::new();
 
         overlays.push(Self::overlay_syntax_highlights(
@@ -291,23 +297,75 @@ impl EditorView {
         start..end
     }
 
+    /// The byte ranges the viewport actually shows.
+    ///
+    /// Without soft wrapping each visible line contributes only the bytes of the columns on
+    /// screen: data files often have lines far wider than any window, and highlighting the rest
+    /// of them is the difference between a frame costing microseconds and milliseconds. With
+    /// soft wrapping the visible rows are contiguous in the text, so a single range suffices.
+    fn viewport_byte_ranges(
+        text: helix_core::RopeSlice,
+        row: usize,
+        width: u16,
+        height: u16,
+        horizontal_offset: usize,
+        soft_wrap: bool,
+    ) -> Vec<std::ops::Range<usize>> {
+        // Saturating subs to make it inclusive zero indexing.
+        let last_line = text.len_lines().saturating_sub(1);
+        let last_visible_line = (row + height as usize).saturating_sub(1).min(last_line);
+        // A cell holds at most a 4-byte UTF-8 scalar (a grapheme cluster with combining marks
+        // can be larger; only its last, partly visible cell could be affected).
+        let bound = (horizontal_offset + width as usize).max(1) * 4;
+        if soft_wrap {
+            let start = text.line_to_byte(row.min(last_line));
+            let end = text
+                .line_to_byte((last_visible_line + 1).min(text.len_lines()))
+                .min(start + bound * height as usize)
+                .max(start);
+            return if start < end { vec![start..end] } else { Vec::new() };
+        }
+        let mut ranges = Vec::with_capacity(last_visible_line.saturating_sub(row) + 1);
+        for line in row.min(last_line)..=last_visible_line {
+            let start = text.line_to_byte(line);
+            let end = text
+                .line_to_byte((line + 1).min(text.len_lines()))
+                .min(start + bound)
+                .max(start);
+            if start < end {
+                ranges.push(start..end);
+            }
+        }
+        ranges
+    }
+
     /// Get the syntax highlighter for a document in a view represented by the first line
     /// and column (`offset`) and the last line. This is done instead of using a view
     /// directly to enable rendering syntax highlighted docs anywhere (eg. picker preview)
     pub fn doc_syntax_highlighter<'editor>(
         doc: &'editor Document,
         anchor: usize,
-        height: u16,
+        viewport: Rect,
+        horizontal_offset: usize,
         loader: &'editor syntax::Loader,
     ) -> Option<syntax::Highlighter<'editor>> {
         let syntax = doc.syntax()?;
         let text = doc.text().slice(..);
         let row = text.char_to_line(anchor.min(text.len_chars()));
-        let range = Self::viewport_byte_range(text, row, height);
-        let range = range.start as u32..range.end as u32;
-
-        let highlighter = syntax.highlighter(text, loader, range);
-        Some(highlighter)
+        let soft_wrap = doc.text_format(viewport.width, None).soft_wrap;
+        let ranges = Self::viewport_byte_ranges(
+            text,
+            row,
+            viewport.width,
+            viewport.height,
+            horizontal_offset,
+            soft_wrap,
+        );
+        let ranges = ranges
+            .into_iter()
+            .map(|range| range.start as u32..range.end as u32)
+            .collect();
+        Some(syntax.highlighter_ranges(text, loader, ranges))
     }
 
     pub fn overlay_syntax_highlights(

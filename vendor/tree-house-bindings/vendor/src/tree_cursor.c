@@ -31,6 +31,40 @@ static inline bool ts_tree_cursor_is_entry_visible(const TreeCursor *self, uint3
   }
 }
 
+static void ts_tree_cursor_entry__index_siblings(TreeCursorEntry *entry, const TSTree *tree) {
+  entry->last_visible_sibling = 0;
+  entry->last_named_sibling = 0;
+  // Inline subtrees have no children and no heap data to read.
+  uint32_t child_count = ts_subtree_child_count(*entry->subtree);
+  if (child_count == 0) return;
+  const Subtree *children = ts_subtree_children(*entry->subtree);
+  const TSSymbol *alias_sequence = ts_language_alias_sequence(
+    tree->language,
+    entry->subtree->ptr->production_id
+  );
+  uint32_t structural_child_index = 0;
+  for (uint32_t j = 0; j < child_count; j++) {
+    Subtree sibling = children[j];
+    TSSymbol symbol = (!ts_subtree_extra(sibling) && alias_sequence && alias_sequence[structural_child_index])
+      ? alias_sequence[structural_child_index]
+      : ts_subtree_symbol(sibling);
+    TSSymbolMetadata metadata = ts_language_symbol_metadata(tree->language, symbol);
+    if (metadata.visible) {
+      entry->last_visible_sibling = j;
+      if (metadata.named) entry->last_named_sibling = j;
+    } else if (ts_subtree_visible_child_count(sibling) > 0) {
+      entry->last_visible_sibling = j;
+      if (sibling.ptr->named_child_count > 0) entry->last_named_sibling = j;
+    }
+    if (!ts_subtree_extra(sibling)) structural_child_index++;
+  }
+}
+
+static void ts_tree_cursor_push_entry(TreeCursor *self, TreeCursorEntry entry) {
+  ts_tree_cursor_entry__index_siblings(&entry, self->tree);
+  array_push(&self->stack, entry);
+}
+
 static inline CursorChildIterator ts_tree_cursor_iterate_children(const TreeCursor *self) {
   TreeCursorEntry *last_entry = array_back(&self->stack);
   if (ts_subtree_child_count(*last_entry->subtree) == 0) {
@@ -166,7 +200,7 @@ void ts_tree_cursor_init(TreeCursor *self, TSNode node) {
   self->tree = node.tree;
   self->root_alias_symbol = node.context[3];
   array_clear(&self->stack);
-  array_push(&self->stack, ((TreeCursorEntry) {
+  ts_tree_cursor_push_entry(self, ((TreeCursorEntry) {
     .subtree = (const Subtree *)node.id,
     .position = {
       ts_node_start_byte(node),
@@ -175,6 +209,8 @@ void ts_tree_cursor_init(TreeCursor *self, TSNode node) {
     .child_index = 0,
     .structural_child_index = 0,
     .descendant_index = 0,
+    .last_visible_sibling = 0,
+    .last_named_sibling = 0,
   }));
 }
 
@@ -192,11 +228,11 @@ TreeCursorStep ts_tree_cursor_goto_first_child_internal(TSTreeCursor *_self) {
   CursorChildIterator iterator = ts_tree_cursor_iterate_children(self);
   while (ts_tree_cursor_child_iterator_next(&iterator, &entry, &visible)) {
     if (visible) {
-      array_push(&self->stack, entry);
+      ts_tree_cursor_push_entry(self, entry);
       return TreeCursorStepVisible;
     }
     if (ts_subtree_visible_child_count(*entry.subtree) > 0) {
-      array_push(&self->stack, entry);
+      ts_tree_cursor_push_entry(self, entry);
       return TreeCursorStepHidden;
     }
   }
@@ -236,7 +272,7 @@ TreeCursorStep ts_tree_cursor_goto_last_child_internal(TSTreeCursor *_self) {
     }
   }
   if (last_entry.subtree) {
-    array_push(&self->stack, last_entry);
+    ts_tree_cursor_push_entry(self, last_entry);
     return last_step;
   }
 
@@ -278,11 +314,11 @@ static inline int64_t ts_tree_cursor_goto_first_child_for_byte_and_point(
       uint32_t visible_child_count = ts_subtree_visible_child_count(*entry.subtree);
       if (at_goal) {
         if (visible) {
-          array_push(&self->stack, entry);
+          ts_tree_cursor_push_entry(self, entry);
           return visible_child_index;
         }
         if (visible_child_count > 0) {
-          array_push(&self->stack, entry);
+          ts_tree_cursor_push_entry(self, entry);
           did_descend = true;
           break;
         }
@@ -327,12 +363,12 @@ TreeCursorStep ts_tree_cursor_goto_sibling_internal(
 
     while (advance(&iterator, &entry, &visible)) {
       if (visible) {
-        array_push(&self->stack, entry);
+        ts_tree_cursor_push_entry(self, entry);
         return TreeCursorStepVisible;
       }
 
       if (ts_subtree_visible_child_count(*entry.subtree)) {
-        array_push(&self->stack, entry);
+        ts_tree_cursor_push_entry(self, entry);
         return TreeCursorStepHidden;
       }
     }
@@ -455,7 +491,7 @@ void ts_tree_cursor_goto_descendant(
 
     while (ts_tree_cursor_child_iterator_next(&iterator, &entry, &visible)) {
       if (iterator.descendant_index > goal_descendant_index) {
-        array_push(&self->stack, entry);
+        ts_tree_cursor_push_entry(self, entry);
         if (visible && entry.descendant_index == goal_descendant_index) {
           return;
         } else {
@@ -550,33 +586,14 @@ void ts_tree_cursor_current_status(
       (*supertype_count)++;
     }
 
-    // Determine if the current node has later siblings.
+    // Determine if the current node has later siblings, from the indices computed when the
+    // parent's entry was pushed.
     if (!*has_later_siblings) {
-      unsigned sibling_count = parent_entry->subtree->ptr->child_count;
-      unsigned structural_child_index = entry->structural_child_index;
-      if (!ts_subtree_extra(*entry->subtree)) structural_child_index++;
-      for (unsigned j = entry->child_index + 1; j < sibling_count; j++) {
-        Subtree sibling = ts_subtree_children(*parent_entry->subtree)[j];
-        TSSymbolMetadata sibling_metadata = ts_language_symbol_metadata(
-          self->tree->language,
-          subtree_symbol(sibling, structural_child_index)
-        );
-        if (sibling_metadata.visible) {
-          *has_later_siblings = true;
-          if (*has_later_named_siblings) break;
-          if (sibling_metadata.named) {
-            *has_later_named_siblings = true;
-            break;
-          }
-        } else if (ts_subtree_visible_child_count(sibling) > 0) {
-          *has_later_siblings = true;
-          if (*has_later_named_siblings) break;
-          if (sibling.ptr->named_child_count > 0) {
-            *has_later_named_siblings = true;
-            break;
-          }
-        }
-        if (!ts_subtree_extra(sibling)) structural_child_index++;
+      if (parent_entry->last_visible_sibling > entry->child_index) {
+        *has_later_siblings = true;
+      }
+      if (parent_entry->last_named_sibling > entry->child_index) {
+        *has_later_named_siblings = true;
       }
     }
 

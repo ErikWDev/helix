@@ -111,6 +111,16 @@ pub fn render_text(
             break;
         }
 
+        // Past the right edge of a line that is not soft wrapped, nothing more can be drawn:
+        // jump to the next line instead of decoding every grapheme up to its end. Data files
+        // often have lines far wider than the window, where that is most of a frame's cost.
+        if !text_fmt.soft_wrap
+            && grapheme.visual_pos.col >= renderer.offset.col + renderer.viewport.width as usize
+            && formatter.skip_to_line_end()
+        {
+            continue;
+        }
+
         // apply decorations before rendering a new line
         if grapheme.visual_pos.row as u16 != last_line_pos.visual_line {
             // we initiate doc_line with usize::MAX because no file

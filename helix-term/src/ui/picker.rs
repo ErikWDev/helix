@@ -1033,7 +1033,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             let config = cx.editor.config();
 
             let syntax_highlighter =
-                EditorView::doc_syntax_highlighter(doc, offset.anchor, area.height, &loader);
+                EditorView::doc_syntax_highlighter(
+                    doc,
+                    offset.anchor,
+                    area,
+                    offset.horizontal_offset,
+                    &loader,
+                );
             let mut overlay_highlights = Vec::new();
             if doc
                 .language_config()

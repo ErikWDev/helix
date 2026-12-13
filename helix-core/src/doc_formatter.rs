@@ -173,6 +173,7 @@ impl Default for TextFormat {
 pub struct DocumentFormatter<'t> {
     text_fmt: &'t TextFormat,
     annotations: &'t TextAnnotations<'t>,
+    text: RopeSlice<'t>,
 
     /// The visual position at the end of the last yielded word boundary
     visual_pos: Position,
@@ -219,6 +220,7 @@ impl<'t> DocumentFormatter<'t> {
         DocumentFormatter {
             text_fmt,
             annotations,
+            text,
             visual_pos: Position { row: 0, col: 0 },
             graphemes: text.slice(block_char_idx..).graphemes(),
             char_pos: block_char_idx,
@@ -230,6 +232,42 @@ impl<'t> DocumentFormatter<'t> {
             line_pos: block_line_idx,
             inline_annotation_graphemes: None,
         }
+    }
+
+    /// Skips the rest of the current line without decoding it, for lines far wider than the
+    /// viewport where continuing grapheme by grapheme to the line's end is pure waste.
+    ///
+    /// Only for text that is not soft wrapped and has no annotations (which could add rows
+    /// inside the skipped range, or hide behind its start).
+    pub fn skip_to_line_end(&mut self) -> bool {
+        if self.text_fmt.soft_wrap || !self.annotations.is_empty() {
+            return false;
+        }
+        let text = self.text;
+        let pos = self.char_pos;
+        if pos >= text.len_chars() {
+            return false;
+        }
+        let line = text.char_to_line(pos);
+        // At the start of a line the newline was just consumed and the visual position has
+        // already moved on.
+        if pos == text.line_to_char(line) || line + 1 >= text.len_lines() {
+            return false;
+        }
+        self.char_pos = text.line_to_char(line + 1);
+        self.line_pos = line + 1;
+        self.visual_pos = Position {
+            row: self.visual_pos.row + 1,
+            col: 0,
+        };
+        self.graphemes = text.slice(self.char_pos..).graphemes();
+        self.exhausted = false;
+        self.inline_annotation_graphemes = None;
+        self.indent_level = None;
+        self.peeked_grapheme = None;
+        self.word_buf.clear();
+        self.word_i = 0;
+        true
     }
 
     fn next_inline_annotation_grapheme(

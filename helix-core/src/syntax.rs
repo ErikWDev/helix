@@ -742,6 +742,16 @@ impl Syntax {
         Highlighter::new(&self.inner, source, loader, range)
     }
 
+    /// Like [`Self::highlighter`] but with several disjoint byte ranges.
+    pub fn highlighter_ranges<'a>(
+        &'a self,
+        source: RopeSlice<'a>,
+        loader: &'a Loader,
+        ranges: Vec<std::ops::Range<u32>>,
+    ) -> Highlighter<'a> {
+        Highlighter::new_ranges(&self.inner, source, loader, ranges)
+    }
+
     pub fn query_iter<'a, QueryLoader, LayerState, Range>(
         &'a self,
         source: RopeSlice<'a>,

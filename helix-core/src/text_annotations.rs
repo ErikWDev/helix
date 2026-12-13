@@ -291,6 +291,13 @@ impl Debug for TextAnnotations<'_> {
 }
 
 impl<'a> TextAnnotations<'a> {
+    /// Whether any annotation, overlay or line decoration is present at all.
+    pub fn is_empty(&self) -> bool {
+        self.inline_annotations.is_empty()
+            && self.overlays.is_empty()
+            && self.line_annotations.is_empty()
+    }
+
     /// Prepare the TextAnnotations for iteration starting at char_idx
     pub fn reset_pos(&self, char_idx: usize) {
         reset_pos(&self.inline_annotations, char_idx, |annot| annot.char_idx);

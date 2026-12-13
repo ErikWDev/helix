@@ -9,7 +9,7 @@ use helix_stdx::rope::RopeSliceExt;
 use crate::{
     chars::char_is_line_ending,
     doc_formatter::{DocumentFormatter, TextFormat},
-    graphemes::{ensure_grapheme_boundary_prev, grapheme_width},
+    graphemes::{ensure_grapheme_boundary_prev, grapheme_width, Grapheme},
     line_ending::line_end_char_index,
     text_annotations::TextAnnotations,
     RopeSlice,
@@ -146,6 +146,29 @@ pub fn visual_coords_at_pos(text: RopeSlice, pos: usize, tab_width: usize) -> Po
 /// can be useful (and faster) if
 /// * You already know the visual position of the block
 /// * You only care about the horizontal offset (column) and not the vertical offset (row)
+/// The visual column of `pos` within the line that contains it, for text that is not soft
+/// wrapped.
+fn visual_column_unwrapped(
+    text: RopeSlice,
+    line: usize,
+    pos: usize,
+    text_fmt: &TextFormat,
+) -> usize {
+    let line_start = text.line_to_char(line);
+    let slice = text.slice(line_start..pos);
+    // The common case: one byte per cell.
+    if let Some(ascii) = slice.as_str() {
+        if ascii.bytes().all(|byte| byte.is_ascii() && byte != b'\t') {
+            return ascii.len();
+        }
+    }
+    let mut col = 0;
+    for grapheme in slice.graphemes() {
+        col += Grapheme::new(Cow::from(grapheme).into(), col, text_fmt.tab_width).width();
+    }
+    col
+}
+
 pub fn visual_offset_from_block(
     text: RopeSlice,
     anchor: usize,
@@ -153,6 +176,21 @@ pub fn visual_offset_from_block(
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (Position, usize) {
+    // Without soft wrapping a line is a visual line, so this is line and column arithmetic. The
+    // formatter below walks every grapheme from the anchor, which for data files with long lines
+    // is megabytes of work to find where one point sits.
+    if !text_fmt.soft_wrap && annotations.is_empty() {
+        let len = text.len_chars();
+        let anchor = anchor.min(len);
+        let block_start = text.line_to_char(text.char_to_line(anchor));
+        if pos < block_start {
+            return (Position::default(), block_start);
+        }
+        let pos = pos.min(len);
+        let row = text.char_to_line(pos) - text.char_to_line(anchor);
+        let col = visual_column_unwrapped(text, text.char_to_line(pos), pos, text_fmt);
+        return (Position { row, col }, block_start);
+    }
     let mut last_pos = Position::default();
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
@@ -195,6 +233,24 @@ pub fn visual_offset_from_anchor(
     annotations: &TextAnnotations,
     max_rows: usize,
 ) -> Result<(Position, usize), VisualOffsetError> {
+    if !text_fmt.soft_wrap && annotations.is_empty() {
+        let len = text.len_chars();
+        let anchor = anchor.min(len);
+        let block_start = text.line_to_char(text.char_to_line(anchor));
+        if pos < block_start {
+            return Err(VisualOffsetError::PosBeforeAnchorRow);
+        }
+        let pos = pos.min(len);
+        let anchor_line = text.char_to_line(anchor);
+        let pos_line = text.char_to_line(pos);
+        let row = pos_line - anchor_line;
+        if row > max_rows {
+            return Err(VisualOffsetError::PosAfterMaxRow);
+        }
+        let col = visual_column_unwrapped(text, pos_line, pos, text_fmt);
+        return Ok((Position { row, col }, block_start));
+    }
+
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
     let mut anchor_line = None;

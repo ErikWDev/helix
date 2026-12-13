@@ -63,6 +63,12 @@ compilation 104ms cold, 1ms from the cache; injections 28ms → 1ms.
 
 ## Bindings (`vendor/tree-house-bindings`)
 
+- The vendored tree-sitter's cursor indexes each entry's visible and named siblings when the
+  entry is pushed (`tree_cursor.c`, `tree_cursor.h`). Queries ask every node they visit whether
+  it has later siblings of each kind; scanning the remaining siblings for that made visiting a
+  node's children quadratic in their number, which is ruinous for wide nodes and for walking a
+  whole document.
+
 - `Tree::changed_ranges` wraps `ts_tree_get_changed_ranges`.
 - `Grammar::is_concrete_kind` tells concrete node kinds apart from supertypes and unknown names.
 - `Query::has_text_predicates`.
