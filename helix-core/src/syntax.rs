@@ -742,16 +742,6 @@ impl Syntax {
         Highlighter::new(&self.inner, source, loader, range)
     }
 
-    /// Like [`Self::highlighter`] but with several disjoint byte ranges.
-    pub fn highlighter_ranges<'a>(
-        &'a self,
-        source: RopeSlice<'a>,
-        loader: &'a Loader,
-        ranges: Vec<std::ops::Range<u32>>,
-    ) -> Highlighter<'a> {
-        Highlighter::new_ranges(&self.inner, source, loader, ranges)
-    }
-
     pub fn query_iter<'a, QueryLoader, LayerState, Range>(
         &'a self,
         source: RopeSlice<'a>,
@@ -1567,11 +1557,13 @@ macro_rules! twice { ($e:expr) => { $e; $e }; }
                 }
                 compared += 1;
                 if got != want {
+                    std::fs::write("/tmp/got.txt", &got).unwrap();
+                    std::fs::write("/tmp/want.txt", &want).unwrap();
                     let line = first_difference.unwrap_or(0);
                     let context = |s: &str| {
                         let lines: Vec<_> = s.lines().collect();
                         let header = lines[..=line].iter().rposition(|l| l.contains("layer ")).unwrap_or(0);
-                        let shown: Vec<_> = lines[line.saturating_sub(3)..(line + 5).min(lines.len())]
+                        let shown: Vec<_> = lines[line.saturating_sub(12)..(line + 12).min(lines.len())]
                             .iter()
                             .map(|l| if l.trim_start().starts_with("tree ") { "  tree (same)" } else { l })
                             .collect();

@@ -8,7 +8,7 @@ use helix_stdx::rope::RopeSliceExt;
 
 use crate::{
     chars::char_is_line_ending,
-    doc_formatter::{DocumentFormatter, TextFormat},
+    doc_formatter::{plain_ascii_prefix, DocumentFormatter, TextFormat},
     graphemes::{ensure_grapheme_boundary_prev, grapheme_width, Grapheme},
     line_ending::line_end_char_index,
     text_annotations::TextAnnotations,
@@ -156,11 +156,13 @@ fn visual_column_unwrapped(
 ) -> usize {
     let line_start = text.line_to_char(line);
     let slice = text.slice(line_start..pos);
-    // The common case: one byte per cell.
-    if let Some(ascii) = slice.as_str() {
-        if ascii.bytes().all(|byte| byte.is_ascii() && byte != b'\t') {
-            return ascii.len();
-        }
+    // The common case: one byte per cell. Scan the rope's chunks instead of building graphemes;
+    // a line long enough to matter rarely fits in a single chunk.
+    let plain = slice
+        .chunks()
+        .all(|chunk| plain_ascii_prefix(chunk.as_bytes(), chunk.len()) == chunk.len());
+    if plain {
+        return slice.len_chars();
     }
     let mut col = 0;
     for grapheme in slice.graphemes() {
@@ -453,6 +455,40 @@ pub fn char_idx_at_visual_offset(
     )
 }
 
+/// Whether the cells before `column` on the line containing `anchor` are one byte each. Tabs,
+/// wide and combining graphemes make visual columns differ from character offsets, in which
+/// case the column skip (which counts bytes) does not give the grapheme containing the column.
+fn column_prefix_is_plain_ascii(text: RopeSlice, anchor: usize, column: usize) -> bool {
+    let line = text.char_to_line(anchor.min(text.len_chars()));
+    let line_start = text.line_to_char(line);
+    let line_end = if line + 1 < text.len_lines() {
+        text.line_to_char(line + 1)
+    } else {
+        text.len_chars()
+    };
+    let wanted = column.saturating_add(1);
+    let start_byte = text.char_to_byte(line_start);
+    let end_byte = text.char_to_byte(line_end);
+    let mut plain = 0;
+    for chunk in text.byte_slice(start_byte..end_byte).chunks() {
+        let take = plain_ascii_prefix(chunk.as_bytes(), wanted - plain);
+        plain += take;
+        if take < chunk.len() || plain >= wanted {
+            break;
+        }
+    }
+    if plain >= wanted {
+        return true;
+    }
+    // A run shorter than the requested column is fine when it ended at the line break (or the
+    // end of the text): the column is past the line, where the newline grapheme is the answer.
+    let stop = start_byte + plain;
+    if stop >= end_byte {
+        return true;
+    }
+    matches!(text.byte(stop), b'\n' | b'\r')
+}
+
 /// This function behaves the same as `char_idx_at_visual_offset`, except that
 /// the vertical offset `row` is always computed relative to the block that contains `anchor`
 /// instead of the visual line that contains `anchor`.
@@ -472,6 +508,16 @@ pub fn char_idx_at_visual_block_offset(
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
+    if !text_fmt.soft_wrap
+        && annotations.is_empty()
+        && row == 0
+        && column_prefix_is_plain_ascii(text, anchor, column)
+    {
+        let mut formatter =
+            DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
+        formatter.skip_visual_columns(column);
+        return (formatter.next_char_pos(), 0);
+    }
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
     let mut last_char_idx = formatter.next_char_pos();

@@ -83,6 +83,14 @@ impl DiffHandle {
     /// This function is only intended to be called from within the rendering loop
     /// if called from elsewhere it may fail to acquire the render lock and panic
     pub fn update_document(&self, doc: Rope, block: bool) -> bool {
+        // A whole-document diff of a multi-megabyte file cannot finish within a frame. When the
+        // caller does not require the diff before returning, let it run in the background: the
+        // gutter shows the previous diff until the new one lands, instead of every edit waiting
+        // up to SYNC_DIFF_TIMEOUT for it.
+        const MAX_SYNC_DIFF_BYTES: usize = 4 * 1024 * 1024;
+        if !block && doc.len_bytes() > MAX_SYNC_DIFF_BYTES {
+            return self.update_document_impl(doc, self.inverted, None);
+        }
         let lock = helix_event::lock_frame();
         let timeout = if block {
             None

@@ -2013,7 +2013,7 @@ TSLogger ts_parser_logger(const TSParser *self) {
 }
 
 void ts_parser_set_logger(TSParser *self, TSLogger logger) {
-  self->lexer.logger = logger;
+  ts_lexer_set_logger(&self->lexer, logger);
 }
 
 void ts_parser_print_dot_graphs(TSParser *self, int fd) {

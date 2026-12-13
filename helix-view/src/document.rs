@@ -1192,7 +1192,9 @@ impl Document {
                     continue;
                 }
                 if let Some(id) = identifier.clone() {
-                    language_server.text_document_did_save(id, &text);
+                    if text.len_bytes() <= crate::MAX_LSP_DOCUMENT_BYTES {
+                        language_server.text_document_did_save(id, &text);
+                    }
                 }
             }
 
@@ -1524,8 +1526,15 @@ impl Document {
                 &loader,
                 Duration::from_millis(config.syntax_parse_timeout),
             ) {
-                log::error!("TS parser failed, disabling TS for the current buffer: {err}");
-                self.syntax = None;
+                if matches!(err, syntax::HighlighterError::Timeout) {
+                    // The old tree was moved through the edits; only the text that changed has
+                    // not been re-parsed. Keeping it leaves everything else highlighted instead
+                    // of discarding highlighting until the file is reopened.
+                    log::warn!("TS update timed out, keeping the previous tree for now");
+                } else {
+                    log::error!("TS parser failed, disabling TS for the current buffer: {err}");
+                    self.syntax = None;
+                }
             }
         }
 

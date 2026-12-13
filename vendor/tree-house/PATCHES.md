@@ -72,3 +72,84 @@ compilation 104ms cold, 1ms from the cache; injections 28ms → 1ms.
 - `Tree::changed_ranges` wraps `ts_tree_get_changed_ranges`.
 - `Grammar::is_concrete_kind` tells concrete node kinds apart from supertypes and unknown names.
 - `Query::has_text_predicates`.
+
+## Re-seeking a highlighter
+
+A horizontally scrolled view shows a window of each line, but the highlighter was given whole
+lines, so each keystroke ran the query cursor and the status walk over every off-screen byte of
+every visible line (600KB per key on a file of 12KB lines).
+
+`Highlighter::seek(range)` and `QueryIter::seek` re-range the query in place: the layer manager's
+maps and vectors are cleared and reused, layers are reinitialized from the new range, and the
+highlighter drops its active stack and re-reads the first event. Helix seeks once per visible
+line to that line's drawn window (the formatter skips to the first visible column first), so the
+query only walks the cells on screen. Captures that start before the window are still reported by
+tree-sitter because their nodes overlap it, so colors are unchanged.
+
+- `Syntax::update` only walks the trees for changed ranges when the language's injection or
+  locals query can use them. Editing a JSONL line used to pay for `ts_tree_get_changed_ranges`
+  (and the tree diff iterators under it) on every keystroke because JSON has a comment injection,
+  even with no comments in the file.
+
+In `helix-view`, an update that runs out of time now keeps the (edited) previous tree instead of
+dropping the document's syntax. Only the changed text is unreparsed; before, one slow edit left
+the whole buffer unhighlighted until it was reopened.
+
+## Skipping queries that cannot match
+
+`Syntax::new` runs each layer's injection and locals queries over the whole tree. JSON's
+comment injection made that a walk of every node in the document even when the file has no
+comments: 186ms of the 603ms it took to open a 17MB JSONL file.
+
+`Reach` (the per-pattern root kinds computed for incremental updates) can now answer whether any
+pattern can match in a given tree: a pattern rooted at a node kind the tree does not contain
+cannot match, and `Tree::contains_any_symbol` checks that with a subtree walk in C, far cheaper
+than the query engine. Patterns rooted at any node kind are treated as always possible. When the
+answer is no, the whole-layer query is skipped and any previously collected injections or locals
+are cleared.
+
+## Parser read callback
+
+The callback that feeds bytes to the lexer is called for every token; it no longer sets up a
+`catch_unwind` boundary per call. `Input::cursor_at` is only asked for in-bounds offsets, and a
+panic there aborts at the `extern "C"` boundary instead of unwinding into C.
+
+## Runtime lexer and PGO (`vendor/tree-house-bindings`)
+
+The lexer advances one character at a time through generated parsers, and each step decoded
+UTF-8 through a function pointer picked from the input encoding. `Lexer` now caches the decode
+function when the input is set, and `ts_lexer__do_advance` has a fast path when both the
+consumed and the next character are single-byte ASCII inside the current chunk (no newline, no
+included-range boundary), skipping the range loop, chunk reload and decode.
+
+The build script also profiles the runtime: when building for the host with clang and
+`llvm-profdata`, it compiles `lib.c` with `-fprofile-instr-generate`, runs a small parser over a
+generated JSON workload, merges the profile, and rebuilds with `-fprofile-instr-use`. Parsing
+the 17MB JSONL went from 42.3 to 47.3 MB/s with the profile (the fast path alone is worth a few
+percent more). Set `HELIX_TS_PGO=0` to build without it; it is skipped for cross builds, non-clang
+toolchains, missing `llvm-profdata`, or a checkout without the JSON grammar source.
+
+## Generated-lexer run scanning (`helix-loader`, `vendor/tree-house-bindings`)
+
+A generated lexer accepts a token and then advances one character at a time through states whose
+guard is a predicate on `lookahead`. On the 17MB JSONL that was 529k `advance` calls and 519k
+`mark_end` calls for 529k bytes, and the lexer was ~40% of the parse's instructions.
+
+`helix-loader` now rewrites the generated `parser.c` at build time: a case whose entire body is an
+optional `ACCEPT_TOKEN`, one `ADVANCE` to itself and `END_STATE()` — with a guard that is a
+conjunction of `lookahead != <byte>` — is replaced by a `lexer->skip_run(lexer, mask)` call that
+scans the run with a 256-bit stop mask, then reloads `lookahead` and keeps the original guard as
+the fallback for the byte where the run stopped (a guard byte, a line break, a non-ASCII byte or
+the end of the chunk/range). The grammar's own `tree_sitter/parser.h` is copied with the
+`skip_run` field appended and placed first on the include path; the runtime implements the hook.
+No language is named anywhere: the rewrite only matches the generated code's shape, and any case
+it does not fully understand is left exactly as generated.
+
+Validated by parsing corpora with the old and new libraries and comparing every node and byte
+range: identical trees for JSONL (769,317 nodes), Rust, Markdown, HTML, Python, C, TOML and Bash.
+JSONL parse throughput went from 48.8 to 68.0 MB/s in the C benchmark, and editor open time from
+~560ms to ~440ms.
+
+Grammar libraries built this way call a hook older runtimes do not have, so they are installed in
+`runtime/grammars/v2/`; an older binary keeps loading the older libraries rather than jumping
+through a missing pointer.

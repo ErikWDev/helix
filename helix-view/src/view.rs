@@ -515,7 +515,9 @@ impl View {
             .diagnostics_handler
             .show_cursorline_diagnostics(doc, self.id);
         let config = config.inline_diagnostics.prepare(width, enable_cursor_line);
-        if !config.disabled() {
+        // A layer with no diagnostics to show still has a cost: text with annotations is not
+        // eligible for the renderer's column/line skips, which for long lines is most of a frame.
+        if !config.disabled() && !doc.diagnostics.is_empty() {
             let cursor = doc
                 .selection(self.id)
                 .primary()

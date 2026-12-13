@@ -234,11 +234,60 @@ impl<'t> DocumentFormatter<'t> {
         }
     }
 
-    /// Skips the rest of the current line without decoding it, for lines far wider than the
-    /// viewport where continuing grapheme by grapheme to the line's end is pure waste.
-    ///
-    /// Only for text that is not soft wrapped and has no annotations (which could add rows
-    /// inside the skipped range, or hide behind its start).
+    pub fn char_idx(&self) -> usize {
+        self.char_pos
+    }
+
+    pub fn skip_visual_columns(&mut self, target: usize) {
+        if self.text_fmt.soft_wrap || !self.annotations.is_empty() || self.exhausted {
+            return;
+        }
+        while self.visual_pos.col < target {
+            if self.char_pos >= self.text.len_chars() {
+                return;
+            }
+            let needed = target - self.visual_pos.col;
+            let mut run = 0;
+            let byte = self.text.char_to_byte(self.char_pos);
+            for chunk in self.text.byte_slice(byte..).chunks() {
+                let bytes = chunk.as_bytes();
+                let take = plain_ascii_prefix(bytes, needed - run);
+                run += take;
+                if take < bytes.len() || run == needed {
+                    break;
+                }
+            }
+            if run > 0 {
+                self.char_pos += run;
+                self.visual_pos.col += run;
+                self.graphemes = self.text.slice(self.char_pos..).graphemes();
+                continue;
+            }
+            match self.text.byte(self.text.char_to_byte(self.char_pos)) {
+                b'\n' | b'\r' => return,
+                _ => {
+                    // Do not skip a grapheme that is only partially left of the viewport: the
+                    // renderer draws it clipped at the left edge.
+                    let Some(next) = self.text.slice(self.char_pos..).graphemes().next() else {
+                        return;
+                    };
+                    let width = Grapheme::new(
+                        Cow::from(next).into(),
+                        self.visual_pos.col,
+                        self.text_fmt.tab_width,
+                    )
+                    .width();
+                    if self.visual_pos.col + width > target {
+                        return;
+                    }
+                    if self.next().is_none() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn skip_to_line_end(&mut self) -> bool {
         if self.text_fmt.soft_wrap || !self.annotations.is_empty() {
             return false;
@@ -249,8 +298,6 @@ impl<'t> DocumentFormatter<'t> {
             return false;
         }
         let line = text.char_to_line(pos);
-        // At the start of a line the newline was just consumed and the visual position has
-        // already moved on.
         if pos == text.line_to_char(line) || line + 1 >= text.len_lines() {
             return false;
         }
@@ -514,4 +561,47 @@ impl<'t> Iterator for DocumentFormatter<'t> {
         }
         Some(grapheme)
     }
+}
+
+#[inline]
+fn zero_byte128(word: u128) -> u128 {
+    word.wrapping_sub(0x0101_0101_0101_0101_0101_0101_0101_0101)
+        & !word
+        & 0x8080_8080_8080_8080_8080_8080_8080_8080
+}
+
+#[inline]
+fn zero_byte(word: u64) -> u64 {
+    word.wrapping_sub(0x0101_0101_0101_0101) & !word & 0x8080_8080_8080_8080
+}
+
+pub fn plain_ascii_prefix(bytes: &[u8], max: usize) -> usize {
+    let len = bytes.len().min(max);
+    let mut i = 0;
+    while i + 16 <= len {
+        let word = u128::from_ne_bytes(bytes[i..i + 16].try_into().unwrap());
+        let special = (word & 0x8080_8080_8080_8080_8080_8080_8080_8080)
+            | zero_byte128(word ^ 0x0909_0909_0909_0909_0909_0909_0909_0909)
+            | zero_byte128(word ^ 0x0a0a_0a0a_0a0a_0a0a_0a0a_0a0a_0a0a_0a0a)
+            | zero_byte128(word ^ 0x0d0d_0d0d_0d0d_0d0d_0d0d_0d0d_0d0d_0d0d);
+        if special != 0 {
+            break;
+        }
+        i += 16;
+    }
+    while i + 8 <= len {
+        let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+        let special = (word & 0x8080_8080_8080_8080)
+            | zero_byte(word ^ 0x0909_0909_0909_0909)
+            | zero_byte(word ^ 0x0a0a_0a0a_0a0a_0a0a)
+            | zero_byte(word ^ 0x0d0d_0d0d_0d0d_0d0d);
+        if special != 0 {
+            break;
+        }
+        i += 8;
+    }
+    while i < len && bytes[i].is_ascii() && !matches!(bytes[i], b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
 }

@@ -161,6 +161,12 @@ impl AsyncHook for Hook {
 }
 
 /// Minimum number of grapheme clusters required to include a word in the index
+/// Documents larger than this are not indexed for word completion. Indexing a multi-megabyte
+/// data file keeps a large slice of its text in memory and costs a full pass over it on open
+/// and after edits, while completions from such a file are not useful. Crossing the limit after
+/// a document was indexed drops its words.
+const MAX_INDEXED_BYTES: usize = 4 * 1024 * 1024;
+
 const MIN_WORD_GRAPHEMES: usize = 3;
 /// Maximum word length allowed (in chars)
 const MAX_WORD_LEN: usize = 50;
@@ -451,7 +457,7 @@ pub(crate) fn register_hooks(handlers: &Handlers) {
     let coordinator = handlers.word_index.coordinator.clone();
     register_hook!(move |event: &mut DocumentDidOpen<'_>| {
         let doc = doc!(event.editor, &event.doc);
-        if doc.word_completion_enabled() {
+        if doc.word_completion_enabled() && doc.text().len_bytes() <= MAX_INDEXED_BYTES {
             send(&coordinator, Event::Insert(doc.text().clone()));
         }
         Ok(())
@@ -460,25 +466,39 @@ pub(crate) fn register_hooks(handlers: &Handlers) {
     let tx = handlers.word_index.hook.clone();
     register_hook!(move |event: &mut DocumentDidChange<'_>| {
         if !event.ghost_transaction && event.doc.word_completion_enabled() {
-            helix_event::send_blocking(
-                &tx,
-                Event::Update(
-                    event.doc.id(),
-                    Change {
-                        old_text: event.old_text.clone(),
-                        text: event.doc.text().clone(),
-                        changes: event.changes.clone(),
-                        dirty: false,
-                    },
-                ),
-            );
+            let len = event.doc.text().len_bytes();
+            if len > MAX_INDEXED_BYTES {
+                // The document outgrew the index: drop the words it contributed while it was
+                // indexed, and keep it out from now on.
+                if event.old_text.len_bytes() <= MAX_INDEXED_BYTES {
+                    helix_event::send_blocking(
+                        &tx,
+                        Event::Delete(event.doc.id(), event.old_text.clone()),
+                    );
+                }
+            } else {
+                helix_event::send_blocking(
+                    &tx,
+                    Event::Update(
+                        event.doc.id(),
+                        Change {
+                            old_text: event.old_text.clone(),
+                            text: event.doc.text().clone(),
+                            changes: event.changes.clone(),
+                            dirty: false,
+                        },
+                    ),
+                );
+            }
         }
         Ok(())
     });
 
     let tx = handlers.word_index.hook.clone();
     register_hook!(move |event: &mut DocumentDidClose<'_>| {
-        if event.doc.word_completion_enabled() {
+        if event.doc.word_completion_enabled()
+            && event.doc.text().len_bytes() <= MAX_INDEXED_BYTES
+        {
             helix_event::send_blocking(
                 &tx,
                 Event::Delete(event.doc.id(), event.doc.text().clone()),
@@ -497,7 +517,7 @@ pub(crate) fn register_hooks(handlers: &Handlers) {
         // The feature has been turned on. Index open documents.
         if !event.old.word_completion.enable && event.new.word_completion.enable {
             for doc in event.editor.documents() {
-                if doc.word_completion_enabled() {
+                if doc.word_completion_enabled() && doc.text().len_bytes() <= MAX_INDEXED_BYTES {
                     send(&coordinator, Event::Insert(doc.text().clone()));
                 }
             }

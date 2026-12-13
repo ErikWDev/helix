@@ -15,7 +15,7 @@ use tree_sitter::Node;
 use crate::highlighter::Highlight;
 use crate::incremental::{self, EditMap};
 use crate::injections_query::InjectionsQuery;
-use crate::{LanguageConfig, LanguageLoader, Layer, Range, Syntax, TREE_SITTER_MATCH_LIMIT};
+use crate::{LanguageLoader, Layer, Range, Syntax, TREE_SITTER_MATCH_LIMIT};
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct Scope(u32);
@@ -549,19 +549,27 @@ impl Syntax {
         loader: &impl LanguageLoader,
     ) {
         let layer_data = &mut self.layer_mut(layer);
-        let Some(LanguageConfig {
-            ref injection_query,
-            ..
-        }) = loader.get_config(layer_data.language)
-        else {
+        let Some(config) = loader.get_config(layer_data.language) else {
             return;
         };
+        let grammar = config.grammar;
+        let injection_query = &config.injection_query;
         let definition_captures = injection_query.local_definition_captures.load();
         if definition_captures.is_empty() {
             return;
         }
         let configuration = Arc::as_ptr(&definition_captures) as usize;
-
+        if changed.is_none()
+            && layer_data
+                .parse_tree
+                .as_ref()
+                .is_some_and(|tree| !injection_query.local_reach.may_match_in(grammar, tree))
+        {
+            let mut locals = Locals::default();
+            locals.configuration = configuration;
+            layer_data.locals = locals;
+            return;
+        }
         let root = layer_data.parse_tree.as_ref().unwrap().root_node();
         let locals = &mut layer_data.locals;
         // Collecting part of a layer is only exact when the rest was collected under the same

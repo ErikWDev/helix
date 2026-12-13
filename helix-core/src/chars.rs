@@ -40,6 +40,9 @@ pub fn char_is_whitespace(ch: char) -> bool {
     // characters.  For display, word wrapping, etc. we'll need a better
     // categorization based on e.g. breaking vs non-breaking spaces
     // and whether they're zero-width or not.
+    if ch.is_ascii() {
+        return ch == '\t' || ch == ' ';
+    }
     match ch {
         //'\u{1680}' | // Ogham Space Mark (here for completeness, but usually displayed as a dash, not as whitespace)
         '\u{0009}' | // Character Tabulation
@@ -63,6 +66,9 @@ pub fn char_is_whitespace(ch: char) -> bool {
 
 #[inline]
 pub fn char_is_punctuation(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_punctuation();
+    }
     use unicode_general_category::{get_general_category, GeneralCategory};
 
     matches!(

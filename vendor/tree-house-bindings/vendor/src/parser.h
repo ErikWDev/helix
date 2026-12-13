@@ -54,6 +54,7 @@ struct TSLexer {
   bool (*is_at_included_range_start)(const TSLexer *);
   bool (*eof)(const TSLexer *);
   void (*log)(const TSLexer *, const char *, ...);
+  void (*skip_run)(TSLexer *, const uint8_t *stop_mask);
 };
 
 typedef enum {

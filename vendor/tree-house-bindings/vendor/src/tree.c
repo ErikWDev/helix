@@ -2,6 +2,7 @@
 #include "./array.h"
 #include "./get_changed_ranges.h"
 #include "./length.h"
+#include "./language.h"
 #include "./subtree.h"
 #include "./tree_cursor.h"
 #include "./tree.h"
@@ -67,6 +68,49 @@ TSRange *ts_tree_included_ranges(const TSTree *self, uint32_t *length) {
   TSRange *ranges = ts_calloc(self->included_range_count, sizeof(TSRange));
   memcpy(ranges, self->included_ranges, self->included_range_count * sizeof(TSRange));
   return ranges;
+}
+
+static bool ts_symbol_in_list(TSSymbol symbol, const TSSymbol *symbols, uint32_t symbol_count) {
+  for (uint32_t i = 0; i < symbol_count; i++) {
+    if (symbols[i] == symbol) return true;
+  }
+  return false;
+}
+
+// Aliases are not stored on the subtree; they come from the parent's production. Resolve them
+// the same way the tree cursor does so this sees the kind a query would match.
+static bool ts_subtree_contains_any_symbol(
+  Subtree self,
+  const TSLanguage *language,
+  const TSSymbol *symbols,
+  uint32_t symbol_count
+) {
+  if (ts_symbol_in_list(ts_subtree_symbol(self), symbols, symbol_count)) return true;
+  uint32_t child_count = ts_subtree_child_count(self);
+  if (child_count == 0) return false;
+  const Subtree *children = ts_subtree_children(self);
+  const TSSymbol *alias_sequence =
+    ts_language_alias_sequence(language, self.ptr->production_id);
+  uint32_t structural_child_index = 0;
+  for (uint32_t i = 0; i < child_count; i++) {
+    Subtree child = children[i];
+    bool extra = ts_subtree_extra(child);
+    TSSymbol symbol = (!extra && alias_sequence && alias_sequence[structural_child_index])
+      ? alias_sequence[structural_child_index]
+      : ts_subtree_symbol(child);
+    if (ts_symbol_in_list(symbol, symbols, symbol_count)) return true;
+    if (ts_subtree_contains_any_symbol(child, language, symbols, symbol_count)) return true;
+    if (!extra) structural_child_index++;
+  }
+  return false;
+}
+
+bool ts_tree_contains_any_symbol(
+  const TSTree *self,
+  const TSSymbol *symbols,
+  uint32_t symbol_count
+) {
+  return ts_subtree_contains_any_symbol(self->root, self->language, symbols, symbol_count);
 }
 
 TSRange *ts_tree_get_changed_ranges(const TSTree *old_tree, const TSTree *new_tree, uint32_t *length) {

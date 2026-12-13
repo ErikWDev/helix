@@ -44,6 +44,12 @@ impl Syntax {
                 // Skip re-parsing and querying layers without any ranges.
                 continue;
             }
+            // Only the injection and locals queries need the changed ranges. Languages without
+            // them (most data formats) would otherwise pay for the whole changed-range walk on
+            // every edit for nothing.
+            let needs_changed = loader.get_config(layer_data.language).is_some_and(|config| {
+                config.injection_query.has_injections() || config.injection_query.has_locals()
+            });
             changed.clear();
             // Whether everything in the layer has to be looked at again.
             let mut whole = true;
@@ -58,19 +64,21 @@ impl Syntax {
                 }
                 if layer_data.flags.modified {
                     // Re-parse the tree.
-                    let old = tree.clone();
+                    let old = needs_changed.then(|| tree.clone());
                     if layer_data.parse(&mut parser, source, timeout, loader)? {
-                        let new = layer_data.parse_tree.as_ref().unwrap();
-                        changed.extend(
-                            old.changed_ranges(new)
-                                .iter()
-                                .map(|range| range.start_byte..range.end_byte),
-                        );
-                        changed.extend(
-                            map.new_ranges()
-                                .filter(|range| incremental::touches(range, &span(layer_data))),
-                        );
-                        incremental::merge(&mut changed);
+                        if let Some(old) = old {
+                            let new = layer_data.parse_tree.as_ref().unwrap();
+                            changed.extend(
+                                old.changed_ranges(new)
+                                    .iter()
+                                    .map(|range| range.start_byte..range.end_byte),
+                            );
+                            changed.extend(
+                                map.new_ranges()
+                                    .filter(|range| incremental::touches(range, &span(layer_data))),
+                            );
+                            incremental::merge(&mut changed);
+                        }
                         whole = false;
                     }
                 } else {
@@ -80,7 +88,7 @@ impl Syntax {
                 // always parse if this layer has never been parsed before
                 layer_data.parse(&mut parser, source, timeout, loader)?;
             }
-            if !whole && !self.layer(layer).flags.modified {
+            if needs_changed && !whole && !self.layer(layer).flags.modified {
                 // Text can change without the tree's shape changing, and queries test text.
                 let span = span(self.layer(layer));
                 changed.extend(

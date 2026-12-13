@@ -6,7 +6,7 @@ use crate::editor::Action;
 use crate::events::{
     DiagnosticsDidChange, DocumentDidChange, DocumentDidClose, LanguageServerInitialized,
 };
-use crate::{DocumentId, Editor, ViewId};
+use crate::{DocumentId, Editor, ViewId, MAX_LSP_DOCUMENT_BYTES};
 use helix_core::diagnostic::DiagnosticProvider;
 use helix_core::Uri;
 use helix_event::register_hook;
@@ -407,6 +407,15 @@ pub fn register_hooks(_handlers: &Handlers) {
 
             let language_id = doc.language_id().map(ToOwned::to_owned).unwrap_or_default();
 
+            if doc.text().len_bytes() > MAX_LSP_DOCUMENT_BYTES {
+                log::info!(
+                    "Not opening '{}' in a language server: the document is larger than {} MiB",
+                    doc.display_name(),
+                    MAX_LSP_DOCUMENT_BYTES / (1024 * 1024)
+                );
+                continue;
+            }
+
             language_server.text_document_did_open(url, doc.version(), doc.text(), language_id);
         }
 
@@ -415,7 +424,7 @@ pub fn register_hooks(_handlers: &Handlers) {
 
     register_hook!(move |event: &mut DocumentDidChange<'_>| {
         // Send textDocument/didChange notifications.
-        if !event.ghost_transaction {
+        if !event.ghost_transaction && event.doc.text().len_bytes() <= MAX_LSP_DOCUMENT_BYTES {
             for language_server in event.doc.language_servers() {
                 language_server.text_document_did_change(
                     event.doc.versioned_identifier(),

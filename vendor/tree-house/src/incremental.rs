@@ -45,6 +45,26 @@ impl Reach {
         reach
     }
 
+    /// Whether any pattern of this query can match somewhere in `tree`. A pattern rooted at a
+    /// node kind that does not occur in the tree cannot match, and neither can one rooted at a
+    /// kind the grammar does not know; `any` patterns can match anywhere.
+    pub(crate) fn may_match_in(&self, grammar: Grammar, tree: &tree_sitter::Tree) -> bool {
+        if self.any > 0 {
+            return true;
+        }
+        if self.kinds.is_empty() {
+            return false;
+        }
+        let mut symbols = Vec::with_capacity(self.kinds.len());
+        for kind in self.kinds.keys() {
+            match grammar.symbol_for_kind(kind) {
+                Some(symbol) => symbols.push(symbol),
+                None => return true,
+            }
+        }
+        tree.contains_any_symbol(&symbols)
+    }
+
     /// The part of `root` a change in `range` can affect: `range` widened to every ancestor a
     /// match it can affect may be rooted at.
     ///

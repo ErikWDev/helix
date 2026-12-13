@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use regex_cursor::engines::meta::Regex;
 use ropey::RopeSlice;
 
-use crate::config::{LanguageConfig, LanguageLoader};
+use crate::config::LanguageLoader;
 use crate::incremental::{self, EditMap, Reach};
 use crate::query::{compile_query, QueryAnalysisStore};
 use crate::highlighter::Highlight;
@@ -104,6 +104,14 @@ pub struct InjectionsQuery {
 }
 
 impl InjectionsQuery {
+    pub(crate) fn has_injections(&self) -> bool {
+        self.injection_content_capture.is_some()
+    }
+
+    pub(crate) fn has_locals(&self) -> bool {
+        !self.local_definition_captures.load().is_empty()
+    }
+
     pub fn new(
         grammar: Grammar,
         injection_query_text: &str,
@@ -461,17 +469,25 @@ impl Syntax {
                     ..hull.end.max(injection.matched_node_range.end);
             }
         }
-        let Some(LanguageConfig {
-            injection_query: ref injections_query,
-            ..
-        }) = loader.get_config(layer_data.language)
-        else {
+        let Some(config) = loader.get_config(layer_data.language) else {
             return;
         };
+        let grammar = config.grammar;
+        let injections_query = &config.injection_query;
         if injections_query.injection_content_capture.is_none() {
             return;
         }
-
+        if changed.is_none()
+            && layer_data
+                .parse_tree
+                .as_ref()
+                .is_some_and(|tree| !injections_query.injection_reach.may_match_in(grammar, tree))
+        {
+            // No injection pattern is rooted at a kind this tree contains, so it cannot match
+            // anywhere. Any injections left from an earlier tree are stale.
+            layer_data.injections.clear();
+            return;
+        }
         // work around borrow checker
         let parent_ranges = take(&mut layer_data.ranges);
         let parse_tree = layer_data.parse_tree.take().unwrap();

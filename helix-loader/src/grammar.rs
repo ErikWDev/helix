@@ -72,7 +72,10 @@ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn grammar_library_path(name: &str) -> Option<PathBuf> {
-    let mut rel_library_path = PathBuf::new().join("grammars").join(name);
+    let mut rel_library_path = PathBuf::new()
+        .join("grammars")
+        .join(GRAMMAR_LIB_VERSION)
+        .join(name);
     rel_library_path.set_extension(DYLIB_EXTENSION);
     let library_path = crate::runtime_file(&rel_library_path);
     library_path.exists().then_some(library_path)
@@ -169,6 +172,15 @@ pub fn fetch_grammars(strict: bool) -> Result<()> {
     Ok(())
 }
 
+/// Bumped when the generated-lexer rewrite changes, so existing grammar libraries (which the
+/// rewrite's output cannot be detected in) are rebuilt once.
+const LEXER_TRANSFORM_STAMP: &str = "helix-lexer-runs-v1";
+
+/// Grammar libraries built with the lexer rewrite call a hook that older runtimes do not have.
+/// They live in a versioned directory so an older binary keeps loading the older libraries
+/// instead of jumping through a missing function pointer.
+const GRAMMAR_LIB_VERSION: &str = "v2";
+
 pub fn build_grammars(target: Option<String>, strict: bool, force: bool) -> Result<()> {
     ensure_git_is_available()?;
 
@@ -221,6 +233,13 @@ pub fn build_grammars(target: Option<String>, strict: bool, force: bool) -> Resu
         if strict {
             bail!("{len} grammars failed to build");
         }
+    } else if let Some(grammars_dir) = crate::runtime_dirs()
+        .first()
+        .map(|dir| dir.join("grammars").join(GRAMMAR_LIB_VERSION))
+    {
+        // Only stamp once every grammar built, so a failed build is retried next time.
+        let _ = std::fs::create_dir_all(&grammars_dir);
+        let _ = std::fs::write(grammars_dir.join(".lexer-transform"), LEXER_TRANSFORM_STAMP);
     }
 
     Ok(())
@@ -520,31 +539,68 @@ fn build_grammar(
 }
 
 /// Writes a copy of `path` without tree-sitter's optimization-disabling pragmas, if it has any.
-fn stripped_parser(path: &Path) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
-    let source = std::fs::read(path)?;
-    let mut stripped = Vec::with_capacity(source.len());
-    let mut changed = false;
-    for line in source.split_inclusive(|byte| *byte == b'\n') {
-        let trimmed = String::from_utf8_lossy(line);
-        let trimmed = trimmed.trim_start();
-        if trimmed.starts_with("#pragma GCC optimize")
-            || trimmed.starts_with("#pragma clang optimize")
-            || trimmed.starts_with("#pragma optimize(")
+/// Reads the generated parser, removes optimization-suppressing pragmas and rewrites its
+/// character-at-a-time content loops into bulk runs. The rewritten parser is accompanied by a
+/// patched `tree_sitter/parser.h` (the grammar's own copy plus the `skip_run` hook), and the
+/// temporary directory must be placed first on the include path.
+fn prepared_parser(src_path: &Path) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
+    let parser_source = std::fs::read(src_path.join("parser.c"))?;
+    let header_path = src_path.join("tree_sitter").join("parser.h");
+
+    let Some(parser_text) = std::str::from_utf8(&parser_source).ok().map(str::to_owned) else {
+        return Ok(None);
+    };
+    let stripped = strip_optimize_pragmas(&parser_text);
+    let (transformed, rewritten) = crate::lexer_transform::transform_lexer(&stripped);
+
+    // The rewrite needs the hook in the grammar's own parser header. If the header has an
+    // unexpected shape, keep the generated source untouched.
+    let patched_header = if rewritten > 0 {
+        match std::fs::read_to_string(&header_path)
+            .ok()
+            .and_then(|header| crate::lexer_transform::patch_parser_header(&header))
         {
-            changed = true;
-            continue;
+            Some(header) => Some(header),
+            None => None,
         }
-        stripped.extend_from_slice(line);
-    }
-    if !changed {
+    } else {
+        None
+    };
+
+    let (source, header) = match (rewritten, patched_header) {
+        (n, Some(header)) if n > 0 => (transformed, Some(header)),
+        _ => (stripped, None),
+    };
+    if source == parser_text && header.is_none() {
         return Ok(None);
     }
+
     let dir = tempfile::Builder::new()
         .prefix("helix-parser-")
         .tempdir()?;
     let path = dir.path().join("parser.c");
-    std::fs::write(&path, stripped)?;
+    std::fs::write(&path, source)?;
+    if let Some(header) = header {
+        let include_dir = dir.path().join("tree_sitter");
+        std::fs::create_dir_all(&include_dir)?;
+        std::fs::write(include_dir.join("parser.h"), header)?;
+    }
     Ok(Some((dir, path)))
+}
+
+fn strip_optimize_pragmas(source: &str) -> String {
+    let mut stripped = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#pragma GCC optimize")
+            || trimmed.starts_with("#pragma clang optimize")
+            || trimmed.starts_with("#pragma optimize(")
+        {
+            continue;
+        }
+        stripped.push_str(line);
+    }
+    stripped
 }
 
 fn build_tree_sitter_library(
@@ -557,7 +613,7 @@ fn build_tree_sitter_library(
     // tree-sitter's generator wraps the whole generated parser and lexer in a pragma that turns
     // optimization off. Compiled as shipped, the hottest code in the editor runs as if by an
     // unoptimized build: the same grammar parses about twice as fast without it.
-    let (_stripped_dir, parser_path) = match stripped_parser(src_path.join("parser.c").as_path())? {
+    let (prepared_dir, parser_path) = match prepared_parser(src_path)? {
         Some((dir, path)) => (Some(dir), path),
         None => (None, src_path.join("parser.c")),
     };
@@ -576,7 +632,10 @@ fn build_tree_sitter_library(
     let parser_lib_path = crate::runtime_dirs()
         .first()
         .expect("No runtime directories provided") // guaranteed by post-condition
-        .join("grammars");
+        .join("grammars")
+        .join(GRAMMAR_LIB_VERSION);
+    std::fs::create_dir_all(&parser_lib_path)
+        .context("Failed to create the grammar library directory")?;
     let mut library_path = parser_lib_path.join(&grammar.grammar_id);
     library_path.set_extension(DYLIB_EXTENSION);
     // Compiled beside the real library and moved into place on success, so that a grammar that
@@ -595,13 +654,21 @@ fn build_tree_sitter_library(
         if let Some(scanner_path) = scanner_path.as_ref().and_then(|path| path.to_str()) {
             println!("cargo:rerun-if-changed={scanner_path}");
         }
-        if let Some(parser_path) = parser_path.to_str() {
+        if let Some(parser_path) = src_path.join("parser.c").to_str() {
             println!("cargo:rerun-if-changed={parser_path}");
         }
     }
 
+    // The prepared parser lives in a temporary file (always newer than the library), so compare
+    // the source file it was made from instead.
+    let stamp_path = parser_lib_path.join(".lexer-transform");
+    let current_stamp = LEXER_TRANSFORM_STAMP;
+    let stamped = std::fs::read_to_string(&stamp_path)
+        .map(|stamp| stamp.trim() == current_stamp)
+        .unwrap_or(false);
     let recompile = force
-        || needs_recompile(&library_path, &parser_path, scanner_path.as_ref())
+        || !stamped
+        || needs_recompile(&library_path, &src_path.join("parser.c"), scanner_path.as_ref())
             .context("Failed to compare source and binary timestamps")?;
 
     if !recompile {
@@ -641,7 +708,12 @@ fn build_tree_sitter_library(
 
     if compiler.is_like_msvc() {
         command
-            .args(["/nologo", "/LD", "/I"])
+            .args(["/nologo", "/LD", "/I"]);
+        if let Some(dir) = &prepared_dir {
+            command.arg(dir.path());
+        }
+        command
+            .arg("/I")
             .arg(header_path)
             .arg("/utf-8")
             .arg("/std:c11");
@@ -692,11 +764,11 @@ fn build_tree_sitter_library(
         command
             .arg("-shared")
             .arg("-fno-exceptions")
-            .args(native_flags)
-            .arg("-I")
-            .arg(header_path)
-            .arg("-o")
-            .arg(&build_path);
+            .args(native_flags);
+        if let Some(dir) = &prepared_dir {
+            command.arg("-I").arg(dir.path());
+        }
+        command.arg("-I").arg(header_path).arg("-o").arg(&build_path);
 
         if let Some(scanner_path) = scanner_path.as_ref() {
             if scanner_path.extension() == Some("c".as_ref()) {

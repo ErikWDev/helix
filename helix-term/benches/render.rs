@@ -64,7 +64,7 @@ fn frame(c: &mut Criterion) {
                 };
                 let loader = loader.load();
                 let highlighter =
-                    EditorView::doc_syntax_highlighter(&doc, anchor, area, 0, &loader);
+                    EditorView::doc_syntax_highlighter(&doc, anchor, area.height, &loader);
                 render_document(
                     &mut surface,
                     area,
@@ -107,7 +107,7 @@ fn highlighting(c: &mut Criterion) {
             let anchor = bare_doc.text().line_to_char(line);
             let loader = bare_loader.load();
             let Some(mut highlighter) =
-                EditorView::doc_syntax_highlighter(&bare_doc, anchor, area, 0, &loader)
+                EditorView::doc_syntax_highlighter(&bare_doc, anchor, area.height, &loader)
             else {
                 return;
             };
@@ -126,7 +126,12 @@ fn highlighting(c: &mut Criterion) {
             line = (line + 1) % 1000;
             let anchor = doc.text().line_to_char(line);
             let loader = loader.load();
-            black_box(EditorView::doc_syntax_highlighter(&doc, anchor, area, 0, &loader));
+            black_box(EditorView::doc_syntax_highlighter(
+                &doc,
+                anchor,
+                area.height,
+                &loader,
+            ));
         });
     });
 
@@ -138,7 +143,7 @@ fn highlighting(c: &mut Criterion) {
             let anchor = doc.text().line_to_char(line);
             let loader = loader.load();
             let Some(mut highlighter) =
-                EditorView::doc_syntax_highlighter(&doc, anchor, area, 0, &loader)
+                EditorView::doc_syntax_highlighter(&doc, anchor, area.height, &loader)
             else {
                 return;
             };

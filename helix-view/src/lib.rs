@@ -4,6 +4,12 @@ pub mod macros;
 pub mod action;
 pub mod annotations;
 pub mod clipboard;
+/// Documents larger than this are not synchronized to language servers. Sending a multi-megabyte
+/// text on open (and, for full-sync servers, on every change) blocks the editor on the pipe while
+/// the server parses a file it is not useful for; a data file should not pay that cost. Other
+/// editor features are unaffected: the server simply never learns about the document.
+pub(crate) const MAX_LSP_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
+
 pub mod document;
 pub mod editor;
 pub mod events;

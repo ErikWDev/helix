@@ -260,6 +260,31 @@ where
     }
 }
 
+fn resolve_range(len_bytes: usize, range: impl RangeBounds<u32>) -> std::ops::Range<u32> {
+    let start = match range.start_bound() {
+        std::ops::Bound::Included(&i) => i,
+        std::ops::Bound::Excluded(&i) => i + 1,
+        std::ops::Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        std::ops::Bound::Included(&i) => i + 1,
+        std::ops::Bound::Excluded(&i) => i,
+        std::ops::Bound::Unbounded => len_bytes as u32,
+    };
+    start..end
+}
+
+fn root_injection(syntax: &Syntax) -> Injection {
+    let node = syntax.tree().root_node();
+    Injection {
+        range: node.byte_range(),
+        layer: syntax.root,
+        matched_node_range: node.byte_range(),
+        hull: node.byte_range(),
+        combined: None,
+    }
+}
+
 pub(crate) struct BaseIter<
     'a,
     'tree,
@@ -284,25 +309,8 @@ where
         loader: Loader,
         range: impl RangeBounds<u32>,
     ) -> Self {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(&i) => i,
-            std::ops::Bound::Excluded(&i) => i + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(&i) => i + 1,
-            std::ops::Bound::Excluded(&i) => i,
-            std::ops::Bound::Unbounded => src.len_bytes() as u32,
-        };
-        let range = start..end;
-        let node = syntax.tree().root_node();
-        let injection = Injection {
-            range: node.byte_range(),
-            layer: syntax.root,
-            matched_node_range: node.byte_range(),
-            hull: node.byte_range(),
-            combined: None,
-        };
+        let range = resolve_range(src.len_bytes(), range);
+        let injection = root_injection(syntax);
         let mut layer_manager = Box::new(QueryIterLayerManager {
             range,
             loader,
@@ -317,6 +325,17 @@ where
             current_injection: injection,
             layer_manager,
         }
+    }
+
+    pub fn seek(&mut self, range: impl RangeBounds<u32>) {
+        let range = resolve_range(self.layer_manager.src.len_bytes(), range);
+        self.layer_manager.range = range;
+        self.layer_manager.active_layers.clear();
+        self.layer_manager.active_injections.clear();
+        self.layer_manager.finished_layers.clear();
+        let injection = root_injection(self.layer_manager.syntax);
+        self.current_layer = self.layer_manager.init_layer(injection.clone());
+        self.current_injection = injection;
     }
 
     #[inline]
@@ -490,6 +509,10 @@ where
     #[inline]
     pub fn syntax(&self) -> &'tree Syntax {
         self.0.syntax()
+    }
+
+    pub(crate) fn seek(&mut self, range: impl RangeBounds<u32>) {
+        self.0.seek(range)
     }
 
     #[inline]

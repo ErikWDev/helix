@@ -34,6 +34,19 @@ impl<'a> Grapheme<'a> {
     }
 
     pub fn new(g: GraphemeStr<'a>, visual_x: usize, tab_width: u16) -> Grapheme<'a> {
+        if g.len() == 1 {
+            let byte = g.as_bytes()[0];
+            match byte {
+                b'\t' => {
+                    return Grapheme::Tab {
+                        width: tab_width_at(visual_x, tab_width),
+                    }
+                }
+                b'\n' | b'\r' => return Grapheme::Newline,
+                byte if byte.is_ascii() => return Grapheme::Other { g },
+                _ => {}
+            }
+        }
         match g {
             g if g == "\t" => Grapheme::Tab {
                 width: tab_width_at(visual_x, tab_width),

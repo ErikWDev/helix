@@ -427,6 +427,17 @@ TSNode ts_tree_root_node_with_offset(
 );
 
 /**
+ * Whether any node in the tree has one of the given symbols. Visits the tree's
+ * subtrees without the query engine, so it is the cheap way to tell whether a
+ * query whose patterns are rooted at those symbols can match at all.
+ */
+bool ts_tree_contains_any_symbol(
+  const TSTree *self,
+  const TSSymbol *symbols,
+  uint32_t symbol_count
+);
+
+/**
  * Get the language that was used to parse the syntax tree.
  */
 const TSLanguage *ts_tree_language(const TSTree *self);

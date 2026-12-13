@@ -76,6 +76,19 @@ impl Grammar {
         symbol_type <= (SymbolType::Anonymous as u32)
     }
 
+    /// The symbol a node kind reports, trying named and anonymous kinds.
+    pub fn symbol_for_kind(self, name: &str) -> Option<u16> {
+        for named in [true, false] {
+            let symbol = unsafe {
+                ts_language_symbol_for_name(self, name.as_ptr().cast(), name.len() as u32, named)
+            };
+            if symbol != 0 {
+                return Some(symbol);
+            }
+        }
+        None
+    }
+
     /// Whether `name` is a kind that nodes in a tree report as their own: `false` for names the
     /// grammar doesn't define and for supertypes, which stand for other kinds.
     pub fn is_concrete_kind(self, name: &str, named: bool) -> bool {

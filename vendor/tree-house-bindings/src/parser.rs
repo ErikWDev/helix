@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::os::raw::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 use std::{fmt, mem, ptr};
@@ -96,23 +95,22 @@ impl Parser {
             _position: Point,
             bytes_read: *mut u32,
         ) -> *const u8 {
-            let cursor = catch_unwind(AssertUnwindSafe(move || {
-                let input: &mut C = payload.cast().as_mut();
-                let cursor = input.cursor_at(byte_index);
-                let slice = cursor.chunk();
-                let offset: u32 = cursor.offset().try_into().unwrap();
-                let len: u32 = slice.len().try_into().unwrap();
-                (byte_index - offset, slice.as_ptr(), len)
-            }));
-            match cursor {
-                Ok((chunk_offset, ptr, len)) if chunk_offset < len => {
-                    *bytes_read = len - chunk_offset;
-                    ptr.add(chunk_offset as usize)
-                }
-                _ => {
-                    *bytes_read = 0;
-                    ptr::null()
-                }
+            // This runs for every token the lexer asks about, so it cannot afford a panic
+            // boundary per call. `Input::cursor_at` is only ever asked for offsets inside the
+            // input; if one panics anyway the panic aborts at the `extern "C"` boundary rather
+            // than unwinding into C.
+            let input: &mut C = payload.cast().as_mut();
+            let cursor = input.cursor_at(byte_index);
+            let slice = cursor.chunk();
+            let offset = cursor.offset() as u32;
+            let len = slice.len() as u32;
+            let chunk_offset = byte_index.wrapping_sub(offset);
+            if chunk_offset < len {
+                *bytes_read = len - chunk_offset;
+                slice.as_ptr().add(chunk_offset as usize)
+            } else {
+                *bytes_read = 0;
+                ptr::null()
             }
         }
         let raw_input = ParserInputRaw {
@@ -144,23 +142,22 @@ impl Parser {
             _position: Point,
             bytes_read: *mut u32,
         ) -> *const u8 {
-            let cursor = catch_unwind(AssertUnwindSafe(move || {
-                let input: &mut C = payload.cast().as_mut();
-                let cursor = input.cursor_at(byte_index);
-                let slice = cursor.chunk();
-                let offset: u32 = cursor.offset().try_into().unwrap();
-                let len: u32 = slice.len().try_into().unwrap();
-                (byte_index - offset, slice.as_ptr(), len)
-            }));
-            match cursor {
-                Ok((chunk_offset, ptr, len)) if chunk_offset < len => {
-                    *bytes_read = len - chunk_offset;
-                    ptr.add(chunk_offset as usize)
-                }
-                _ => {
-                    *bytes_read = 0;
-                    ptr::null()
-                }
+            // This runs for every token the lexer asks about, so it cannot afford a panic
+            // boundary per call. `Input::cursor_at` is only ever asked for offsets inside the
+            // input; if one panics anyway the panic aborts at the `extern "C"` boundary rather
+            // than unwinding into C.
+            let input: &mut C = payload.cast().as_mut();
+            let cursor = input.cursor_at(byte_index);
+            let slice = cursor.chunk();
+            let offset = cursor.offset() as u32;
+            let len = slice.len() as u32;
+            let chunk_offset = byte_index.wrapping_sub(offset);
+            if chunk_offset < len {
+                *bytes_read = len - chunk_offset;
+                slice.as_ptr().add(chunk_offset as usize)
+            } else {
+                *bytes_read = 0;
+                ptr::null()
             }
         }
         let raw_input = ParserInputRaw {

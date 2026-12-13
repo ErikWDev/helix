@@ -183,14 +183,6 @@ pub struct LayerData {
 }
 
 pub struct Highlighter<'a, 'tree, Loader: LanguageLoader> {
-    syntax: &'tree Syntax,
-    src: RopeSlice<'a>,
-    loader: &'a Loader,
-    /// The byte ranges to highlight, in increasing order. Rendering usually only shows pieces of
-    /// each long line, so the highlighter is given those pieces rather than whole lines; when
-    /// the renderer skips ahead it can [`Self::seek`] to the range it is about to draw.
-    ranges: Vec<std::ops::Range<u32>>,
-    range_index: usize,
     query: QueryIter<'a, 'tree, HighlightQueryLoader<&'a Loader>, ()>,
     next_query_event: Option<QueryIterEvent<'tree, ()>>,
     /// The stack of currently active highlights.
@@ -261,74 +253,32 @@ impl<'a, 'tree: 'a, Loader: LanguageLoader> Highlighter<'a, 'tree, Loader> {
         loader: &'a Loader,
         range: impl RangeBounds<u32>,
     ) -> Self {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(&i) => i,
-            std::ops::Bound::Excluded(&i) => i + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(&i) => i + 1,
-            std::ops::Bound::Excluded(&i) => i,
-            std::ops::Bound::Unbounded => src.len_bytes() as u32,
-        };
-        Self::new_ranges(syntax, src, loader, vec![start..end])
-    }
-
-    /// Like [`Self::new`] but with several disjoint ranges, which must be sorted and non-empty.
-    pub fn new_ranges(
-        syntax: &'tree Syntax,
-        src: RopeSlice<'a>,
-        loader: &'a Loader,
-        mut ranges: Vec<std::ops::Range<u32>>,
-    ) -> Self {
-        if ranges.is_empty() {
-            ranges.push(0..src.len_bytes() as u32);
-        }
-        let mut query = QueryIter::new(syntax, src, HighlightQueryLoader(loader), ranges[0].clone());
+        let mut query = QueryIter::new(syntax, src, HighlightQueryLoader(loader), range);
+        let active_language = query.current_language();
         let mut res = Highlighter {
-            syntax,
-            src,
-            loader,
-            ranges,
-            range_index: 0,
-            active_config: query.loader().0.get_config(query.current_language()),
+            active_config: query.loader().0.get_config(active_language),
             next_query_event: None,
             current_layer: query.current_layer(),
             layer_states: Default::default(),
             active_highlights: Vec::new(),
             next_highlight_end: u32::MAX,
-            next_highlight_start: u32::MAX,
+            next_highlight_start: 0,
             query,
         };
         res.advance_query_iter();
         res
     }
 
-    /// Moves the highlighter to the range containing `pos`, for renderers that jump forward.
-    pub fn seek(&mut self, pos: u32) {
-        let Some(index) = self.ranges.iter().position(|range| range.end > pos) else {
-            return;
-        };
-        if index > self.range_index {
-            self.start_range(index);
-        }
-    }
-
-    fn start_range(&mut self, index: usize) {
-        self.range_index = index;
-        self.query = QueryIter::new(
-            self.syntax,
-            self.src,
-            HighlightQueryLoader(self.loader),
-            self.ranges[index].clone(),
-        );
-        self.active_config = self.loader.get_config(self.query.current_language());
+    pub fn seek(&mut self, range: impl RangeBounds<u32>) {
+        self.query.seek(range);
+        let active_language = self.query.current_language();
+        self.active_config = self.query.loader().0.get_config(active_language);
         self.current_layer = self.query.current_layer();
+        self.next_query_event = None;
         self.layer_states.clear();
         self.active_highlights.clear();
-        self.next_query_event = None;
         self.next_highlight_end = u32::MAX;
-        self.next_highlight_start = u32::MAX;
+        self.next_highlight_start = 0;
         self.advance_query_iter();
     }
 
@@ -430,27 +380,17 @@ impl<'a, 'tree: 'a, Loader: LanguageLoader> Highlighter<'a, 'tree, Loader> {
     }
 
     fn advance_query_iter(&mut self) -> Option<QueryIterEvent<'tree, ()>> {
-        loop {
-            // Track the current layer **before** calling `QueryIter::next`. The QueryIter moves
-            // to the next event with `QueryIter::next` but we're treating that event as peeked -
-            // it hasn't occurred yet - so the current layer is the one the query iter was on
-            // _before_ `QueryIter::next`.
-            self.current_layer = self.query.current_layer();
-            let event = replace(&mut self.next_query_event, self.query.next());
-            self.next_highlight_start = self
-                .next_query_event
-                .as_ref()
-                .map_or(u32::MAX, |event| event.start_byte());
-            if self.next_query_event.is_some() {
-                return event;
-            }
-            // This range is done. Start the next one, discarding the highlights that ended in
-            // the gap between them (which is not drawn).
-            if self.range_index + 1 >= self.ranges.len() {
-                return event;
-            }
-            self.start_range(self.range_index + 1);
-        }
+        // Track the current layer **before** calling `QueryIter::next`. The QueryIter moves
+        // to the next event with `QueryIter::next` but we're treating that event as peeked - it
+        // hasn't occurred yet - so the current layer is the one the query iter was on _before_
+        // `QueryIter::next`.
+        self.current_layer = self.query.current_layer();
+        let event = replace(&mut self.next_query_event, self.query.next());
+        self.next_highlight_start = self
+            .next_query_event
+            .as_ref()
+            .map_or(u32::MAX, |event| event.start_byte());
+        event
     }
 
     fn process_highlight_end(&mut self, pos: u32) {

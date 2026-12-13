@@ -1,6 +1,6 @@
 use std::cmp::min;
 
-use helix_core::doc_formatter::{DocumentFormatter, FormattedGrapheme, GraphemeSource, TextFormat};
+use helix_core::doc_formatter::{plain_ascii_prefix, DocumentFormatter, FormattedGrapheme, GraphemeSource, TextFormat};
 use helix_core::graphemes::Grapheme;
 use helix_core::str_utils::char_to_byte_idx;
 use helix_core::syntax::{self, HighlightEvent, Highlighter, OverlayHighlights};
@@ -60,6 +60,24 @@ pub fn render_document(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn visible_line_end(text: RopeSlice, start: usize, line_end: usize, width: usize) -> usize {
+    let mut end = start;
+    let mut room = width;
+    for chunk in text.byte_slice(start..line_end).chunks() {
+        let take = plain_ascii_prefix(chunk.as_bytes(), room);
+        end += take;
+        room -= take;
+        if room == 0 {
+            return end;
+        }
+        if take < chunk.len() {
+            return line_end;
+        }
+    }
+    line_end
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_text(
     renderer: &mut TextRenderer,
     text: RopeSlice<'_>,
@@ -77,6 +95,9 @@ pub fn render_text(
 
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, text_annotations, anchor);
+    if !text_fmt.soft_wrap && renderer.offset.col > 0 {
+        formatter.skip_visual_columns(renderer.offset.col);
+    }
     let mut syntax_highlighter =
         SyntaxHighlighter::new(syntax_highlighter, text, theme, renderer.text_style);
     let mut overlay_highlighter = OverlayHighlighter::new(overlay_highlights, theme);
@@ -111,9 +132,30 @@ pub fn render_text(
             break;
         }
 
-        // Past the right edge of a line that is not soft wrapped, nothing more can be drawn:
-        // jump to the next line instead of decoding every grapheme up to its end. Data files
-        // often have lines far wider than the window, where that is most of a frame's cost.
+        if !text_fmt.soft_wrap && grapheme.visual_pos.col == 0 {
+            let width = renderer.viewport.width as usize;
+            let scrolled = renderer.offset.col > 0;
+            if scrolled {
+                formatter.skip_visual_columns(renderer.offset.col);
+            }
+            // The formatter also yields an EOF grapheme past the last line.
+            if grapheme.line_idx < text.len_lines() {
+                let start = if scrolled {
+                    text.char_to_byte(formatter.char_idx())
+                } else {
+                    text.char_to_byte(grapheme.char_idx)
+                };
+                let line_end = text.line_to_byte(grapheme.line_idx + 1);
+                if start < line_end {
+                    let end = visible_line_end(text, start, line_end, width);
+                    syntax_highlighter.seek(start as u32..end as u32);
+                }
+            }
+            if scrolled {
+                continue;
+            }
+        }
+
         if !text_fmt.soft_wrap
             && grapheme.visual_pos.col >= renderer.offset.col + renderer.viewport.width as usize
             && formatter.skip_to_line_end()
@@ -533,6 +575,15 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
                 })
             })
             .unwrap_or(usize::MAX);
+    }
+
+    fn seek(&mut self, range: std::ops::Range<u32>) {
+        let Some(inner) = self.inner.as_mut() else {
+            return;
+        };
+        inner.seek(range);
+        self.style = self.text_style;
+        self.update_pos();
     }
 
     fn advance(&mut self) {

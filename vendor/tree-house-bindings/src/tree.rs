@@ -32,6 +32,12 @@ impl Tree {
         self.root_node().walk()
     }
 
+    /// Whether any node in the tree has one of `symbols`. A cheap way to rule out a query whose
+    /// patterns are all rooted at node kinds that do not occur in the tree.
+    pub fn contains_any_symbol(&self, symbols: &[u16]) -> bool {
+        unsafe { ts_tree_contains_any_symbol(self.ptr, symbols.as_ptr(), symbols.len() as u32) }
+    }
+
     /// The ranges whose syntax differs between this tree and `new`.
     ///
     /// Comparing the tree from before an edit with the one after it says where the structure
@@ -119,6 +125,12 @@ extern "C" {
     fn free(ptr: *mut std::ffi::c_void);
     /// Get the root node of the syntax tree.
     fn ts_tree_root_node<'tree>(self_: NonNull<SyntaxTreeData>) -> NodeRaw;
+    /// Whether any node in the tree has one of the given symbols.
+    fn ts_tree_contains_any_symbol(
+        self_: NonNull<SyntaxTreeData>,
+        symbols: *const u16,
+        symbol_count: u32,
+    ) -> bool;
     /// Edit the syntax tree to keep it in sync with source code that has been
     /// edited.
     ///

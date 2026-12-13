@@ -1921,6 +1921,14 @@ impl Editor {
         });
 
         for (_, language_server) in language_servers_not_in_doc {
+            if doc.text().len_bytes() > crate::MAX_LSP_DOCUMENT_BYTES {
+                log::info!(
+                    "Not opening '{}' in a language server: the document is larger than {} MiB",
+                    doc.display_name(),
+                    crate::MAX_LSP_DOCUMENT_BYTES / (1024 * 1024)
+                );
+                continue;
+            }
             // TODO: this now races with on_init code if the init happens too quickly
             language_server.text_document_did_open(
                 doc_url.clone(),
