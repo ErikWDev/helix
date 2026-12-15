@@ -6,7 +6,6 @@ use helix_core::str_utils::char_to_byte_idx;
 use helix_core::syntax::{self, HighlightEvent, Highlighter, OverlayHighlights};
 use helix_core::text_annotations::TextAnnotations;
 use helix_core::{visual_offset_from_block, Position, RopeSlice};
-use helix_stdx::rope::RopeSliceExt;
 use helix_view::editor::{WhitespaceConfig, WhitespaceRenderValue};
 use helix_view::graphics::Rect;
 use helix_view::theme::Style;
@@ -99,7 +98,7 @@ pub fn render_text(
         formatter.skip_visual_columns(renderer.offset.col);
     }
     let mut syntax_highlighter =
-        SyntaxHighlighter::new(syntax_highlighter, text, theme, renderer.text_style);
+        SyntaxHighlighter::new(syntax_highlighter, theme, renderer.text_style);
     let mut overlay_highlighter = OverlayHighlighter::new(overlay_highlights, theme);
 
     let mut last_line_pos = LinePos {
@@ -111,6 +110,7 @@ pub fn render_text(
     let mut is_in_indent_area = true;
     let mut last_line_indent_level = 0;
     let mut reached_view_top = false;
+    let mut highlighted_line = usize::MAX;
 
     loop {
         let Some(mut grapheme) = formatter.next() else {
@@ -132,28 +132,15 @@ pub fn render_text(
             break;
         }
 
-        if !text_fmt.soft_wrap && grapheme.visual_pos.col == 0 {
-            let width = renderer.viewport.width as usize;
-            let scrolled = renderer.offset.col > 0;
-            if scrolled {
-                formatter.skip_visual_columns(renderer.offset.col);
-            }
-            // The formatter also yields an EOF grapheme past the last line.
-            if grapheme.line_idx < text.len_lines() {
-                let start = if scrolled {
-                    text.char_to_byte(formatter.char_idx())
-                } else {
-                    text.char_to_byte(grapheme.char_idx)
-                };
-                let line_end = text.line_to_byte(grapheme.line_idx + 1);
-                if start < line_end {
-                    let end = visible_line_end(text, start, line_end, width);
-                    syntax_highlighter.seek(start as u32..end as u32);
-                }
-            }
-            if scrolled {
-                continue;
-            }
+        if !text_fmt.soft_wrap
+            && renderer.offset.col > 0
+            && grapheme.visual_pos.col == 0
+            && grapheme.raw != Grapheme::Newline
+            && !grapheme.is_virtual()
+            && grapheme.visual_pos.col + grapheme.width() <= renderer.offset.col
+        {
+            formatter.skip_visual_columns(renderer.offset.col);
+            continue;
         }
 
         if !text_fmt.soft_wrap
@@ -161,6 +148,27 @@ pub fn render_text(
             && formatter.skip_to_line_end()
         {
             continue;
+        }
+
+        if !text_fmt.soft_wrap
+            && highlighted_line != grapheme.line_idx
+            && !grapheme.is_virtual()
+            && grapheme.visual_pos.col + grapheme.width() > renderer.offset.col
+            && grapheme.line_idx < text.len_lines()
+        {
+            highlighted_line = grapheme.line_idx;
+            let start = grapheme.byte_idx;
+            let line_end = text.line_to_byte(grapheme.line_idx + 1);
+            if start < line_end {
+                let end = if text_annotations.is_empty() {
+                    let cells = (renderer.offset.col + renderer.viewport.width as usize)
+                        .saturating_sub(grapheme.visual_pos.col);
+                    visible_line_end(text, start, line_end, cells)
+                } else {
+                    line_end
+                };
+                syntax_highlighter.seek(start as u32..end as u32);
+            }
         }
 
         // apply decorations before rendering a new line
@@ -184,7 +192,7 @@ pub fn render_text(
         }
 
         // acquire the correct grapheme style
-        while grapheme.char_idx >= syntax_highlighter.pos {
+        while grapheme.byte_idx as u32 >= syntax_highlighter.pos {
             syntax_highlighter.advance();
         }
         while grapheme.char_idx >= overlay_highlighter.pos {
@@ -531,27 +539,19 @@ impl<'a> TextRenderer<'a> {
     }
 }
 
-struct SyntaxHighlighter<'h, 'r, 't> {
+struct SyntaxHighlighter<'h, 't> {
     inner: Option<Highlighter<'h>>,
-    text: RopeSlice<'r>,
-    /// The character index of the next highlight event, or `usize::MAX` if the highlighter is
-    /// finished.
-    pos: usize,
+    /// The byte index of the next highlight event, or `u32::MAX` if the highlighter is finished.
+    pos: u32,
     theme: &'t Theme,
     text_style: Style,
     style: Style,
 }
 
-impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
-    fn new(
-        inner: Option<Highlighter<'h>>,
-        text: RopeSlice<'r>,
-        theme: &'t Theme,
-        text_style: Style,
-    ) -> Self {
+impl<'h, 't> SyntaxHighlighter<'h, 't> {
+    fn new(inner: Option<Highlighter<'h>>, theme: &'t Theme, text_style: Style) -> Self {
         let mut highlighter = Self {
             inner,
-            text,
             pos: 0,
             theme,
             style: text_style,
@@ -565,16 +565,7 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
         self.pos = self
             .inner
             .as_ref()
-            .and_then(|highlighter| {
-                let next_byte_idx = highlighter.next_event_offset();
-                (next_byte_idx != u32::MAX).then(|| {
-                    // Move the byte index to the nearest character boundary (rounding up) and
-                    // convert it to a character index.
-                    self.text
-                        .byte_to_char(self.text.ceil_char_boundary(next_byte_idx as usize))
-                })
-            })
-            .unwrap_or(usize::MAX);
+            .map_or(u32::MAX, |highlighter| highlighter.next_event_offset());
     }
 
     fn seek(&mut self, range: std::ops::Range<u32>) {

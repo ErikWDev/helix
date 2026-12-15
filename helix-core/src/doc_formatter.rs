@@ -30,6 +30,7 @@ use crate::{Position, RopeSlice};
 pub enum GraphemeSource {
     Document {
         codepoints: u32,
+        bytes: u32,
     },
     /// Inline virtual text can not be highlighted with a `Highlight` iterator
     /// because it's not part of the document. Instead the `Highlight`
@@ -47,12 +48,19 @@ impl GraphemeSource {
 
     pub fn is_eof(self) -> bool {
         // all doc chars except the EOF char have non-zero codepoints
-        matches!(self, GraphemeSource::Document { codepoints: 0 })
+        matches!(self, GraphemeSource::Document { codepoints: 0, .. })
     }
 
     pub fn doc_chars(self) -> usize {
         match self {
-            GraphemeSource::Document { codepoints } => codepoints as usize,
+            GraphemeSource::Document { codepoints, .. } => codepoints as usize,
+            GraphemeSource::VirtualText { .. } => 0,
+        }
+    }
+
+    pub fn doc_bytes(self) -> usize {
+        match self {
+            GraphemeSource::Document { bytes, .. } => bytes as usize,
             GraphemeSource::VirtualText { .. } => 0,
         }
     }
@@ -67,6 +75,8 @@ pub struct FormattedGrapheme<'a> {
     pub line_idx: usize,
     /// Document char position at the start of the grapheme
     pub char_idx: usize,
+    /// Document byte position at the start of the grapheme
+    pub byte_idx: usize,
 }
 
 impl FormattedGrapheme<'_> {
@@ -76,6 +86,10 @@ impl FormattedGrapheme<'_> {
 
     pub fn doc_chars(&self) -> usize {
         self.source.doc_chars()
+    }
+
+    pub fn doc_bytes(&self) -> usize {
+        self.source.doc_bytes()
     }
 
     pub fn is_whitespace(&self) -> bool {
@@ -112,7 +126,7 @@ impl<'a> GraphemeWithSource<'a> {
     fn placeholder() -> Self {
         GraphemeWithSource {
             grapheme: Grapheme::Other { g: " ".into() },
-            source: GraphemeSource::Document { codepoints: 0 },
+            source: GraphemeSource::Document { codepoints: 0, bytes: 0 },
         }
     }
 
@@ -180,6 +194,8 @@ pub struct DocumentFormatter<'t> {
     graphemes: RopeGraphemes<'t>,
     /// The character pos of the `graphemes` iter used for inserting annotations
     char_pos: usize,
+    /// The byte pos corresponding to `char_pos`
+    byte_pos: usize,
     /// The line pos of the `graphemes` iter used for inserting annotations
     line_pos: usize,
     exhausted: bool,
@@ -224,6 +240,7 @@ impl<'t> DocumentFormatter<'t> {
             visual_pos: Position { row: 0, col: 0 },
             graphemes: text.slice(block_char_idx..).graphemes(),
             char_pos: block_char_idx,
+            byte_pos: text.char_to_byte(block_char_idx),
             exhausted: false,
             indent_level: None,
             peeked_grapheme: None,
@@ -248,7 +265,7 @@ impl<'t> DocumentFormatter<'t> {
             }
             let needed = target - self.visual_pos.col;
             let mut run = 0;
-            let byte = self.text.char_to_byte(self.char_pos);
+            let byte = self.byte_pos;
             for chunk in self.text.byte_slice(byte..).chunks() {
                 let bytes = chunk.as_bytes();
                 let take = plain_ascii_prefix(bytes, needed - run);
@@ -259,11 +276,12 @@ impl<'t> DocumentFormatter<'t> {
             }
             if run > 0 {
                 self.char_pos += run;
+                self.byte_pos += run;
                 self.visual_pos.col += run;
                 self.graphemes = self.text.slice(self.char_pos..).graphemes();
                 continue;
             }
-            match self.text.byte(self.text.char_to_byte(self.char_pos)) {
+            match self.text.byte(self.byte_pos) {
                 b'\n' | b'\r' => return,
                 _ => {
                     // Do not skip a grapheme that is only partially left of the viewport: the
@@ -302,6 +320,7 @@ impl<'t> DocumentFormatter<'t> {
             return false;
         }
         self.char_pos = text.line_to_char(line + 1);
+        self.byte_pos = text.line_to_byte(line + 1);
         self.line_pos = line + 1;
         self.visual_pos = Position {
             row: self.visual_pos.row + 1,
@@ -349,6 +368,7 @@ impl<'t> DocumentFormatter<'t> {
                 (grapheme.into(), GraphemeSource::VirtualText { highlight })
             } else if let Some(grapheme) = self.graphemes.next() {
                 let codepoints = grapheme.len_chars() as u32;
+                let bytes = grapheme.len_bytes() as u32;
 
                 let overlay = self.annotations.overlay_at(char_pos);
                 let grapheme = match overlay {
@@ -356,7 +376,7 @@ impl<'t> DocumentFormatter<'t> {
                     None => Cow::from(grapheme).into(),
                 };
 
-                (grapheme, GraphemeSource::Document { codepoints })
+                (grapheme, GraphemeSource::Document { codepoints, bytes })
             } else {
                 if self.exhausted {
                     return None;
@@ -366,7 +386,7 @@ impl<'t> DocumentFormatter<'t> {
                 // and correct position computations
                 return Some(GraphemeWithSource {
                     grapheme: Grapheme::Other { g: " ".into() },
-                    source: GraphemeSource::Document { codepoints: 0 },
+                    source: GraphemeSource::Document { codepoints: 0, bytes: 0 },
                 });
             };
 
@@ -539,9 +559,11 @@ impl<'t> Iterator for DocumentFormatter<'t> {
             visual_pos: self.visual_pos,
             line_idx: self.line_pos,
             char_idx: self.char_pos,
+            byte_idx: self.byte_pos,
         };
 
         self.char_pos += grapheme.doc_chars();
+        self.byte_pos += grapheme.doc_bytes();
         if !grapheme.is_virtual() {
             self.annotations.process_virtual_text_anchors(&grapheme);
         }
@@ -563,17 +585,7 @@ impl<'t> Iterator for DocumentFormatter<'t> {
     }
 }
 
-#[inline]
-fn zero_byte128(word: u128) -> u128 {
-    word.wrapping_sub(0x0101_0101_0101_0101_0101_0101_0101_0101)
-        & !word
-        & 0x8080_8080_8080_8080_8080_8080_8080_8080
-}
 
-#[inline]
-fn zero_byte(word: u64) -> u64 {
-    word.wrapping_sub(0x0101_0101_0101_0101) & !word & 0x8080_8080_8080_8080
-}
 
 pub fn plain_ascii_prefix(bytes: &[u8], max: usize) -> usize {
     let len = bytes.len().min(max);
@@ -589,19 +601,16 @@ pub fn plain_ascii_prefix(bytes: &[u8], max: usize) -> usize {
         }
         i += 16;
     }
-    while i + 8 <= len {
-        let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-        let special = (word & 0x8080_8080_8080_8080)
-            | zero_byte(word ^ 0x0909_0909_0909_0909)
-            | zero_byte(word ^ 0x0a0a_0a0a_0a0a_0a0a)
-            | zero_byte(word ^ 0x0d0d_0d0d_0d0d_0d0d);
-        if special != 0 {
-            break;
-        }
-        i += 8;
-    }
     while i < len && bytes[i].is_ascii() && !matches!(bytes[i], b'\t' | b'\n' | b'\r') {
         i += 1;
     }
     i
 }
+
+#[inline]
+fn zero_byte128(word: u128) -> u128 {
+    word.wrapping_sub(0x0101_0101_0101_0101_0101_0101_0101_0101)
+        & !word
+        & 0x8080_8080_8080_8080_8080_8080_8080_8080
+}
+

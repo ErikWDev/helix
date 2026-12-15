@@ -42,10 +42,45 @@ static void ts_tree_cursor_entry__index_siblings(TreeCursorEntry *entry, const T
     tree->language,
     entry->subtree->ptr->production_id
   );
+
+  // Most productions use no aliases, and the last visible (and named) child is usually simply
+  // the last child. Walk backwards and stop as soon as both are found instead of scanning every
+  // child; wide nodes like a document's top level then cost a step or two per push.
+  if (!alias_sequence) {
+    bool have_visible = false;
+    bool have_named = false;
+    for (uint32_t j = child_count; j-- > 0;) {
+      Subtree sibling = children[j];
+      TSSymbolMetadata metadata = ts_language_symbol_metadata(
+        tree->language,
+        ts_subtree_symbol(sibling)
+      );
+      bool visible;
+      bool named;
+      if (metadata.visible) {
+        visible = true;
+        named = metadata.named;
+      } else {
+        visible = ts_subtree_visible_child_count(sibling) > 0;
+        named = visible && sibling.ptr->named_child_count > 0;
+      }
+      if (visible && !have_visible) {
+        entry->last_visible_sibling = j;
+        have_visible = true;
+      }
+      if (named && !have_named) {
+        entry->last_named_sibling = j;
+        have_named = true;
+      }
+      if (have_visible && have_named) break;
+    }
+    return;
+  }
+
   uint32_t structural_child_index = 0;
   for (uint32_t j = 0; j < child_count; j++) {
     Subtree sibling = children[j];
-    TSSymbol symbol = (!ts_subtree_extra(sibling) && alias_sequence && alias_sequence[structural_child_index])
+    TSSymbol symbol = (!ts_subtree_extra(sibling) && alias_sequence[structural_child_index])
       ? alias_sequence[structural_child_index]
       : ts_subtree_symbol(sibling);
     TSSymbolMetadata metadata = ts_language_symbol_metadata(tree->language, symbol);

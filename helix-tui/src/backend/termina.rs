@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, Write as _};
 
 use helix_view::{
@@ -474,6 +475,9 @@ impl Backend for TerminaBackend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        // Format the frame into memory and hand the terminal one buffer. Writing every cell and
+        // escape separately costs a call and a bounds check per cell on every frame.
+        let mut out = String::with_capacity(64 * 1024);
         let mut fg = Color::Reset;
         let mut bg = Color::Reset;
         let mut underline_color = Color::Reset;
@@ -483,14 +487,14 @@ impl Backend for TerminaBackend {
         for (x, y, cell) in content {
             // Move the cursor if the previous location was not (x - 1, y)
             if !matches!(last_pos, Some(p) if x == p.0 + 1 && y == p.1) {
-                write!(
-                    self.terminal,
+                let _ = write!(
+                    out,
                     "{}",
                     Csi::Cursor(csi::Cursor::Position {
                         col: OneBased::from_zero_based(x),
                         line: OneBased::from_zero_based(y),
                     })
-                )?;
+                );
             }
             last_pos = Some((x, y));
 
@@ -513,11 +517,11 @@ impl Backend for TerminaBackend {
             let mut new_underline_style = cell.underline_style;
             if self.capabilities.extended_underlines {
                 if cell.underline_color != underline_color {
-                    write!(
-                        self.terminal,
+                    let _ = write!(
+                        out,
                         "{}",
                         Csi::Sgr(csi::Sgr::UnderlineColor(cell.underline_color.into()))
-                    )?;
+                    );
                     underline_color = cell.underline_color;
                 }
             } else {
@@ -527,11 +531,11 @@ impl Backend for TerminaBackend {
                 }
             }
             if new_underline_style != underline_style {
-                write!(
-                    self.terminal,
+                let _ = write!(
+                    out,
                     "{}",
                     Csi::Sgr(csi::Sgr::Underline(new_underline_style.into()))
-                )?;
+                );
                 underline_style = new_underline_style;
             }
 
@@ -539,17 +543,12 @@ impl Backend for TerminaBackend {
             // `SgrAttributes` behave the same as a `Sgr::Reset` rather than a 'no-op' though so
             // we should avoid writing them if they're empty.
             if !attributes.is_empty() {
-                write!(
-                    self.terminal,
-                    "{}",
-                    Csi::Sgr(csi::Sgr::Attributes(attributes))
-                )?;
+                let _ = write!(out, "{}", Csi::Sgr(csi::Sgr::Attributes(attributes)));
             }
 
-            // Bypasses `write!`: this runs for every changed cell and the symbol needs no
-            // formatting.
-            self.terminal.write_all(cell.symbol().as_bytes())?;
+            out.push_str(cell.symbol());
         }
+        self.terminal.write_all(out.as_bytes())?;
 
         write!(self.terminal, "{}", Csi::Sgr(csi::Sgr::Reset))?;
 
