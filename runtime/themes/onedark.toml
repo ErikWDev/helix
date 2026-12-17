@@ -25,8 +25,8 @@
 "type" = { fg = "yellow" }
 "variable" = { fg = "white" }
 "variable.builtin" = { fg = "blue" }
-"variable.parameter" = { fg = "red" }
-"variable.other.member" = { fg = "red" }
+"variable.parameter" = { fg = "red", modifiers = ["italic"] }
+"variable.other.member" = { fg = "cyan" }
 "punctuation" = { fg = "white" }
 "punctuation.special" = { fg = "purple" }
 
@@ -99,6 +99,28 @@
 "ui.menu.scroll" = { fg = "white", bg = "light-gray" }
 
 "ui.debug" = { fg = "red" }
+
+"constant.builtin.boolean" = { fg = "gold" }
+"constant.character" = { fg = "green" }
+"string.regexp" = { fg = "green" }
+"string.special" = { fg = "cyan" }
+"string.special.path" = { fg = "cyan" }
+"string.special.url" = { fg = "blue", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "gold" }
+"string.escape" = { fg = "gold" }
+"keyword.control.conditional" = { fg = "purple" }
+"keyword.control.repeat" = { fg = "purple" }
+"keyword.control.return" = { fg = "purple" }
+"keyword.control.exception" = { fg = "purple" }
+"keyword.function" = { fg = "purple" }
+"keyword.storage.modifier" = { fg = "purple", modifiers = ["italic"] }
+"function.method" = { fg = "blue" }
+"type.builtin" = { fg = "yellow" }
+"type.enum.variant" = { fg = "gold" }
+"type.parameter" = { fg = "yellow", modifiers = ["italic"] }
+"property" = { fg = "cyan" }
+"punctuation.bracket" = { fg = "white" }
+
 
 [palette]
 

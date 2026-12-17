@@ -9,7 +9,7 @@
 "type.builtin" = { fg = "#66D9EF" }
 "type.enum.variant" = { fg = "text" } 
 "constructor" = { fg = "fn_declaration" }
-"variable.other.member" = { fg = "variable" }
+"variable.other.member" = { fg = "#66d9ef" }
 
 "keyword" = { fg = "keyword" }
 "keyword.directive" = { fg = "keyword" }
@@ -25,7 +25,7 @@
 "variable" = { fg = "variable" }
 "variable.parameter" = { fg = "#fd971f" }
 "variable.builtin" = { fg = "keyword" }
-"constant" = { fg = "variable" }
+"constant" = { fg = "#ae81ff" }
 "constant.builtin" = { fg = "#ae81ff" }
 
 "function" = { fg = "fn_declaration" }
@@ -102,6 +102,33 @@
 "diagnostic.hint" = { underline = { color = "#eeeeb3", style = "curl" } }
 "diagnostic.unnecessary" = { modifiers = ["dim"] }
 "diagnostic.deprecated" = { modifiers = ["crossed_out"] }
+
+"keyword.control.conditional" = { fg = "keyword" }
+"keyword.control.repeat" = { fg = "keyword" }
+"keyword.control.return" = { fg = "keyword" }
+"keyword.control.import" = { fg = "keyword" }
+"keyword.control.exception" = { fg = "keyword" }
+"keyword.function" = { fg = "keyword" }
+"keyword.storage" = { fg = "keyword" }
+"keyword.storage.modifier" = { fg = "keyword", modifiers = ["italic"] }
+"keyword.operator" = { fg = "keyword" }
+"constant.builtin.boolean" = { fg = "#ae81ff" }
+"string.special" = { fg = "special" }
+"string.special.path" = { fg = "special" }
+"string.special.url" = { fg = "#e6db74", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "#ae81ff" }
+"string.escape" = { fg = "#ae81ff" }
+"function.method" = { fg = "fn_declaration" }
+"type.parameter" = { fg = "type", modifiers = ["italic"] }
+"punctuation.special" = { fg = "keyword" }
+"punctuation.bracket" = { fg = "text" }
+"property" = { fg = "#66d9ef" }
+"ui.cursorline.primary" = { bg = "#24241e" }
+"ui.virtual.indent-guide" = { fg = "#3e3d32" }
+"ui.statusline.normal" = { fg = "background", bg = "keyword", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "background", bg = "fn_declaration", modifiers = ["bold"] }
+"ui.statusline.select" = { fg = "background", bg = "type", modifiers = ["bold"] }
+
 
 [palette]
 type = "#A6E22E"

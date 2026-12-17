@@ -88,6 +88,36 @@ info = "accent.fg"
 warning = "attention.fg"
 error = "danger.fg"
 
+"keyword.control.conditional" = "scale.red.3"
+"keyword.control.repeat" = "scale.red.3"
+"keyword.control.return" = "scale.red.3"
+"keyword.control.exception" = "scale.red.3"
+"keyword.control.import" = "scale.red.3"
+"keyword.control.export" = "scale.red.3"
+"keyword.function" = "scale.red.3"
+"keyword.storage" = "scale.red.3"
+"keyword.storage.modifier" = "scale.red.3"
+"keyword.operator" = "scale.blue.1"
+"constant.builtin.boolean" = "scale.blue.2"
+"constant.character" = "scale.blue.2"
+"string.regexp" = "scale.blue.1"
+"string.special" = "scale.blue.2"
+"string.special.path" = "scale.blue.2"
+"string.special.url" = { fg = "scale.blue.1", modifiers = ["underlined"] }
+"string.special.symbol" = "scale.blue.2"
+"string.escape" = "scale.blue.2"
+"function.method" = "scale.purple.2"
+"function.builtin" = "scale.purple.2"
+"function.special" = "scale.purple.2"
+"type.enum.variant" = "scale.orange.2"
+"type.parameter" = { fg = "scale.orange.2", modifiers = ["italic"] }
+"punctuation.special" = "scale.blue.1"
+"punctuation.bracket" = "fg.default"
+"property" = "scale.blue.1"
+"ui.virtual.indent-guide" = { fg = "border.default" }
+"ui.virtual.inlay-hint" = { fg = "fg.muted", modifiers = ["italic"] }
+
+
 [palette]
 "accent.emphasis" = "#1f6feb"
 "accent.fg" = "#58a6ff"

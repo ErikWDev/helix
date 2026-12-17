@@ -43,7 +43,7 @@
 # SYNTAX
 'type' = { fg = 'green' }
 'constructor' = { fg = 'blue' }
-'constant' = { fg = 'foreground' }
+'constant' = { fg = 'peach' }
 'constant.builtin' = { fg = 'paleblue' }
 'constant.character.escape' = { fg = 'peach' }
 'string' = { fg = 'gold' }
@@ -52,8 +52,8 @@
 'comment' = { fg = 'slate', modifiers = ['italic'] }
 'comment.block.documentation' = { fg = 'slate' }
 'comment.line.documentation' = { fg = 'slate' }
-'variable' = { fg = 'green' }
-'variable.builtin' = { fg = 'green', modifiers = ['italic'] }
+'variable' = { fg = 'foreground' }
+'variable.builtin' = { fg = 'red', modifiers = ['italic'] }
 'label' = { fg = 'foreground' }
 'punctuation' = { fg = 'foreground' }
 'punctuation.special' = { fg = 'pink' }
@@ -94,6 +94,39 @@
 'diff.minus' = { fg = 'red' }
 'diff.delta' = { fg = 'blue' }
 'diff.delta.moved' = { fg = 'blue', modifiers = ['italic'] }
+
+"variable.parameter" = { fg = "peach", modifiers = ["italic"] }
+"variable.other.member" = { fg = "paleblue" }
+"variable.mutable" = { fg = "foreground" }
+"variable.special" = { fg = "pink", modifiers = ["italic"] }
+"property" = { fg = "paleblue" }
+"constant.numeric" = { fg = "peach" }
+"constant.builtin.boolean" = { fg = "red" }
+"constant.character" = { fg = "gold" }
+"string.special" = { fg = "paleblue" }
+"string.special.path" = { fg = "paleblue" }
+"string.special.symbol" = { fg = "gold" }
+"string.symbol" = { fg = "gold" }
+"string.escape" = { fg = "peach" }
+"keyword.control.conditional" = { fg = "pink" }
+"keyword.control.repeat" = { fg = "pink" }
+"keyword.function" = { fg = "pink" }
+"keyword.storage" = { fg = "pink" }
+"keyword.storage.modifier" = { fg = "pink", modifiers = ["italic"] }
+"keyword.operator" = { fg = "pink" }
+"keyword.directive" = { fg = "peach" }
+"function.method" = { fg = "blue" }
+"function.builtin" = { fg = "paleblue" }
+"type.builtin" = { fg = "green", modifiers = ["italic"] }
+"type.parameter" = { fg = "green", modifiers = ["italic"] }
+"type.enum.variant" = { fg = "peach" }
+"punctuation.bracket" = { fg = "foreground" }
+"punctuation.delimiter" = { fg = "foreground" }
+"ui.virtual.indent-guide" = { fg = "grey4" }
+"ui.virtual.inlay-hint" = { fg = "slate", modifiers = ["italic"] }
+"ui.virtual.inlay-hint.parameter" = { fg = "slate", modifiers = ["italic"] }
+"ui.virtual.inlay-hint.type" = { fg = "slate", modifiers = ["italic"] }
+
 
 [palette]
 background = '#011627'

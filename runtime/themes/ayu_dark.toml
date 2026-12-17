@@ -76,6 +76,44 @@
 
 "special" = "orange"
 
+"variable.parameter" = { fg = "orange", modifiers = ["italic"] }
+"variable.other.member" = { fg = "cyan" }
+"variable.mutable" = { fg = "foreground" }
+"variable.builtin" = { fg = "red", modifiers = ["italic"] }
+"variable.special" = { fg = "red", modifiers = ["italic"] }
+"property" = { fg = "cyan" }
+"constant.builtin" = { fg = "magenta", modifiers = ["italic"] }
+"constant.builtin.boolean" = { fg = "magenta", modifiers = ["italic"] }
+"constant.numeric" = { fg = "magenta" }
+"constant.character" = { fg = "green" }
+"constant.character.escape" = { fg = "yellow" }
+"string.escape" = { fg = "yellow" }
+"string.special.path" = { fg = "yellow" }
+"string.special.url" = { fg = "blue", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "yellow" }
+"string.symbol" = { fg = "yellow" }
+"keyword.control.conditional" = { fg = "yellow" }
+"keyword.control.repeat" = { fg = "yellow" }
+"keyword.control.return" = { fg = "yellow" }
+"keyword.control.import" = { fg = "yellow" }
+"keyword.control.exception" = { fg = "red" }
+"keyword.function" = { fg = "orange" }
+"keyword.storage" = { fg = "orange" }
+"keyword.storage.modifier" = { fg = "orange", modifiers = ["italic"] }
+"keyword.operator" = { fg = "orange" }
+"function.method" = { fg = "yellow" }
+"function.builtin" = { fg = "yellow", modifiers = ["italic"] }
+"function.macro" = { fg = "orange" }
+"function.special" = { fg = "orange" }
+"type.enum.variant" = { fg = "green" }
+"type.parameter" = { fg = "blue", modifiers = ["italic"] }
+"attribute" = { fg = "orange", modifiers = ["italic"] }
+"punctuation.special" = { fg = "orange" }
+"punctuation.bracket" = { fg = "foreground" }
+"ui.cursorline.primary" = { bg = "black" }
+"ui.virtual.indent-guide" = { fg = "dark_gray" }
+
+
 [palette]
 background = "#0f1419"
 foreground = "#bfbdb6"

@@ -133,8 +133,22 @@
 "variable"                        = { fg = "foreground"                                                     }
 "variable.builtin"                = { fg = "purple",             modifiers = ["italic"]                     }
 "variable.other"                  = { fg = "foreground"                                                     }
-"variable.other.member"           = { fg = "foreground"                                                     }
+"variable.other.member"           = { fg = "cyan"                                                     }
 "variable.parameter"              = { fg = "orange",             modifiers = ["italic"]                     }
+
+
+"string.special.path" = { fg = "orange" }
+"string.special.url" = { fg = "cyan", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "yellow" }
+"string.escape" = { fg = "pink" }
+"operator" = { fg = "pink" }
+"keyword.control.return" = { fg = "pink" }
+"namespace" = { fg = "cyan" }
+"function.declaration" = { fg = "green" }
+"function.special" = { fg = "green" }
+"property" = { fg = "cyan" }
+"punctuation.bracket.special" = { fg = "pink" }
+"type.parameter" = { fg = "cyan", modifiers = ["italic"] }
 
 
 [palette]

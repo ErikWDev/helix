@@ -110,6 +110,40 @@
 "diagnostic.unnecessary" = { modifiers = ["dim"] }
 "diagnostic.deprecated" = { modifiers = ["crossed_out"] }
 
+"variable" = { fg = "base1" }
+"variable.parameter" = { fg = "orange", modifiers = ["italic"] }
+"variable.other.member" = { fg = "blue" }
+"variable.mutable" = { fg = "base1" }
+"variable.special" = { fg = "magenta", modifiers = ["italic"] }
+"property" = { fg = "blue" }
+"constant.numeric" = { fg = "cyan" }
+"constant.builtin.boolean" = { fg = "cyan", modifiers = ["bold"] }
+"constant.character" = { fg = "cyan" }
+"string.regexp" = { fg = "magenta" }
+"string.special" = { fg = "orange" }
+"string.special.path" = { fg = "orange" }
+"string.special.url" = { fg = "blue", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "orange" }
+"string.symbol" = { fg = "orange" }
+"string.escape" = { fg = "red", modifiers = ["bold"] }
+"keyword.control.conditional" = { fg = "green" }
+"keyword.control.repeat" = { fg = "green" }
+"keyword.control.return" = { fg = "green" }
+"keyword.control.import" = { fg = "green" }
+"keyword.control.exception" = { fg = "orange" }
+"keyword.function" = { fg = "green", modifiers = ["italic"] }
+"keyword.storage" = { fg = "green", modifiers = ["italic"] }
+"keyword.storage.modifier" = { fg = "green", modifiers = ["italic"] }
+"keyword.operator" = { fg = "green" }
+"function.method" = { fg = "blue" }
+"type.enum.variant" = { fg = "yellow" }
+"type.parameter" = { fg = "yellow", modifiers = ["italic"] }
+"punctuation" = { fg = "base0" }
+"punctuation.bracket" = { fg = "base0" }
+"punctuation.delimiter" = { fg = "base0" }
+"punctuation.special" = { fg = "orange" }
+
+
 [palette]
 # 深色 越来越深
 base03   = "#002b36"

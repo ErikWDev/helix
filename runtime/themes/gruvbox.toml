@@ -121,6 +121,29 @@
 "variable.parameter" = { fg = "blue1", modifiers = ["italic"] }
 
 
+"constant.builtin" = { fg = "purple1" }
+"constant.builtin.boolean" = { fg = "purple1" }
+"constant.numeric" = { fg = "purple1" }
+"keyword.control.conditional" = { fg = "red1" }
+"keyword.control.repeat" = { fg = "red1" }
+"keyword.control.return" = { fg = "red1" }
+"keyword.control.exception" = { fg = "orange1" }
+"keyword.function" = { fg = "red1" }
+"keyword.storage" = { fg = "red1" }
+"keyword.storage.modifier" = { fg = "red1", modifiers = ["italic"] }
+"keyword.operator" = { fg = "red1" }
+"keyword.directive" = { fg = "aqua1" }
+"function.method" = { fg = "green1" }
+"type.builtin" = { fg = "yellow1", modifiers = ["italic"] }
+"type.parameter" = { fg = "yellow1", modifiers = ["italic"] }
+"string.special.path" = { fg = "orange1" }
+"string.special.url" = { fg = "yellow1", modifiers = ["underlined"] }
+"string.special.symbol" = { fg = "yellow1" }
+"punctuation.special" = { fg = "orange1" }
+"property" = { fg = "blue1" }
+"ui.virtual.indent-guide" = { fg = "bg1" }
+
+
 [palette]
 bg0 = "#282828"   # main background
 bg0_s = "#32302f"
