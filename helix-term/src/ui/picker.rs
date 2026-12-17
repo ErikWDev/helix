@@ -49,7 +49,7 @@ use helix_view::{
     graphics::{CursorKind, Margin, Modifier, Rect},
     theme::Style,
     view::ViewPosition,
-    Document, DocumentId, Editor,
+    Document, DocumentId, Editor, ViewId,
 };
 
 use self::handlers::{DynamicQueryChange, DynamicQueryHandler, PreviewHighlightHandler};
@@ -962,6 +962,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         BLOCK.render(area, surface);
 
         if let Some((preview, range)) = self.get_preview(cx.editor, (inner.width, inner.height)) {
+            if let Some(hex) = preview.document().and_then(Document::hex) {
+                let (id, theme) = (ViewId::default(), &cx.editor.theme);
+                super::hex::render(cx.editor, hex, id, inner, surface, theme, false, false);
+                return;
+            }
+
             let doc = match preview.document() {
                 Some(doc)
                     if range.is_none_or(|(start, end)| {

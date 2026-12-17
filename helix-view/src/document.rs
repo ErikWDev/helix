@@ -20,14 +20,14 @@ use std::sync::OnceLock;
 use thiserror;
 
 use ::parking_lot::Mutex;
+use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};
 use serde::de::{self, Deserialize, Deserializer};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::cell::Cell;
-use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};
 use std::fmt::Display;
 use std::future::Future;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
@@ -47,6 +47,7 @@ use crate::{
     editor::Config,
     events::{DocumentDidChange, SelectionDidChange},
     expansion,
+    hex::{self, HexBuffer},
     view::ViewPosition,
     DocumentId, Editor, Theme, View, ViewId,
 };
@@ -118,6 +119,8 @@ pub struct DocumentSavedEvent {
     pub doc_id: DocumentId,
     pub path: PathBuf,
     pub text: Rope,
+    /// How many bytes were written, when the contents are edited as bytes.
+    pub byte_len: Option<usize>,
 }
 
 pub type DocumentSavedEventResult = Result<DocumentSavedEvent, anyhow::Error>;
@@ -163,6 +166,8 @@ pub struct Document {
     relative_path: OnceLock<Option<PathBuf>>,
     encoding: &'static encoding::Encoding,
     has_bom: bool,
+    /// The contents when they are edited as bytes, in which case `text` is empty.
+    hex: Option<Box<HexBuffer>>,
 
     pub restore_cursor: bool,
 
@@ -706,6 +711,31 @@ pub async fn to_writer<'a, W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
     Ok(())
 }
 
+/// The bytes [`to_writer`] writes for `text`.
+fn encode(text: &Rope, encoding: &'static Encoding, has_bom: bool) -> Vec<u8> {
+    let mut buf = [0; BUF_SIZE];
+    let mut bytes = Vec::with_capacity(text.len_bytes());
+    if has_bom {
+        let len = apply_bom(encoding, &mut buf);
+        bytes.extend_from_slice(&buf[..len]);
+    }
+    let mut encoder = Encoder::from_encoding(encoding);
+    let chunks = text.chunks().filter(|chunk| !chunk.is_empty());
+    for chunk in chunks.chain(std::iter::once("")) {
+        let mut at = 0;
+        loop {
+            let (result, read, written, ..) =
+                encoder.encode_from_utf8(&chunk[at..], &mut buf, chunk.is_empty());
+            at += read;
+            bytes.extend_from_slice(&buf[..written]);
+            if matches!(result, encoding::CoderResult::InputEmpty) {
+                break;
+            }
+        }
+    }
+    bytes
+}
+
 fn take_with<T, F>(mut_ref: &mut T, f: F)
 where
     T: Default,
@@ -736,6 +766,7 @@ impl Document {
             relative_path: OnceLock::new(),
             encoding,
             has_bom,
+            hex: None,
             text,
             selections: HashMap::default(),
             inlay_hints: HashMap::default(),
@@ -787,6 +818,17 @@ impl Document {
         Self::from(text, None, config, syn_loader)
     }
 
+    /// A document that edits `bytes` as bytes.
+    pub fn from_binary(
+        bytes: hex::Bytes,
+        config: Arc<dyn DynAccess<Config>>,
+        syn_loader: Arc<ArcSwap<syntax::Loader>>,
+    ) -> Self {
+        let mut doc = Self::from(Rope::new(), None, config, syn_loader);
+        doc.hex = Some(Box::new(HexBuffer::new(bytes)));
+        doc
+    }
+
     // TODO: async fn?
     /// Create a new document from `path`. Encoding is auto-detected, but it can be manually
     /// overwritten with the `encoding` parameter.
@@ -807,12 +849,24 @@ impl Document {
         } else {
             EditorConfig::default()
         };
+        let detect_binary = encoding.is_none();
         encoding = encoding.or(editor_config.encoding);
 
         // Open the file if it exists, otherwise assume it is a new file (and thus empty).
         let (rope, encoding, has_bom) = if path.exists() {
             let mut file = std::fs::File::open(path)?;
-            from_reader(&mut file, encoding)?
+            let len = file.metadata()?.len() as usize;
+            let mut bytes = Vec::with_capacity(len + 1);
+            (&mut file)
+                .take(hex::DETECT_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+            if detect_binary && hex::is_binary(&bytes) {
+                let mut doc = Self::from_binary(hex::Bytes::map(file)?, config, syn_loader);
+                doc.set_path(Some(path));
+                doc.editor_config = editor_config;
+                return Ok(doc);
+            }
+            from_reader(&mut io::Cursor::new(bytes).chain(file), encoding)?
         } else {
             let line_ending = editor_config
                 .line_ending
@@ -1010,6 +1064,10 @@ impl Document {
         // we clone and move text + path into the future so that we asynchronously save the current
         // state without blocking any further edits.
         let text = self.text().clone();
+        let bytes = self.hex.as_mut().map(|hex| {
+            hex.checkpoint();
+            hex.bytes().to_vec()
+        });
 
         let path = match path {
             Some(path) => helix_stdx::path::canonicalize(path),
@@ -1025,7 +1083,10 @@ impl Document {
         let language_servers: Vec<_> = self.language_servers.values().cloned().collect();
 
         // mark changes up to now as saved
-        let current_rev = self.get_current_revision();
+        let current_rev = match &self.hex {
+            Some(hex) => hex.revision(),
+            None => self.get_current_revision(),
+        };
         let doc_id = self.id();
         let atomic_save = self.config.load().atomic_save;
 
@@ -1116,8 +1177,12 @@ impl Document {
             };
 
             let write_result: anyhow::Result<_> = async {
+                use tokio::io::AsyncWriteExt as _;
                 let mut dst = tokio::fs::File::create(&write_path).await?;
-                to_writer(&mut dst, encoding_with_bom_info, &text).await?;
+                match &bytes {
+                    Some(bytes) => dst.write_all(bytes).await?,
+                    None => to_writer(&mut dst, encoding_with_bom_info, &text).await?,
+                }
                 // Ignore ENOTSUP/EOPNOTSUPP (Operation not supported) errors from sync_all()
                 // This is known to occur on SMB filesystems on macOS where fsync is not supported
                 match dst.sync_all().await {
@@ -1185,6 +1250,7 @@ impl Document {
                 doc_id,
                 path,
                 text: text.clone(),
+                byte_len: bytes.as_ref().map(Vec::len),
             };
 
             for language_server in language_servers {
@@ -1206,6 +1272,9 @@ impl Document {
 
     /// Detect the programming language based on the file type.
     pub fn detect_language(&mut self, loader: &syntax::Loader) {
+        if self.hex.is_some() {
+            return;
+        }
         self.set_language(self.detect_language_config(loader), loader);
     }
 
@@ -1298,6 +1367,11 @@ impl Document {
         self.detect_readonly();
 
         let mut file = std::fs::File::open(&path)?;
+        if let Some(hex) = &mut self.hex {
+            hex.reload(hex::Bytes::map(file)?);
+            self.pickup_last_saved_time();
+            return Ok(());
+        }
         let (rope, ..) = from_reader(&mut file, Some(encoding))?;
 
         // Calculate the difference between the buffer and source text, and apply it.
@@ -1361,6 +1435,11 @@ impl Document {
         language_config: Option<Arc<syntax::config::LanguageConfiguration>>,
         loader: &syntax::Loader,
     ) {
+        if self.hex.is_some() {
+            self.language = None;
+            self.syntax = None;
+            return;
+        }
         self.language = language_config;
         let timeout = Duration::from_millis(self.config.load().syntax_initial_parse_timeout);
         self.syntax = self.language.as_ref().and_then(|config| {
@@ -1381,6 +1460,62 @@ impl Document {
                 })
                 .ok()
         });
+    }
+
+    /// The contents, when they are edited as bytes.
+    pub fn hex(&self) -> Option<&HexBuffer> {
+        self.hex.as_deref()
+    }
+
+    pub fn hex_mut(&mut self) -> Option<&mut HexBuffer> {
+        self.hex.as_deref_mut()
+    }
+
+    /// Starts editing the contents as bytes.
+    pub fn edit_as_bytes(&mut self) {
+        let bytes = encode(&self.text, self.encoding, self.has_bom);
+        self.replace_contents(Rope::new(), Some(Box::new(HexBuffer::new(bytes))));
+    }
+
+    /// Goes back to editing the contents as text. Unless `lossy`, this fails when saving the
+    /// text would not write the same bytes.
+    pub fn edit_as_text(&mut self, lossy: bool) -> Result<(), Error> {
+        let Some(hex) = &self.hex else {
+            return Ok(());
+        };
+        let (text, encoding, has_bom) = from_reader(&mut hex.bytes(), None)?;
+        if !lossy && encode(&text, encoding, has_bom) != hex.bytes() {
+            bail!("the bytes are not text and would change when saved; use :text! to see them anyway");
+        }
+        (self.encoding, self.has_bom) = (encoding, has_bom);
+        self.replace_contents(text, None);
+        self.detect_indent_and_line_ending();
+        Ok(())
+    }
+
+    fn replace_contents(&mut self, text: Rope, hex: Option<Box<HexBuffer>>) {
+        self.hex = hex;
+        self.changes = ChangeSet::new(text.slice(..));
+        self.text = text;
+        self.old_state = None;
+        self.history.set(History::default());
+        self.savepoints.clear();
+        self.last_saved_revision = 0;
+        self.syntax = None;
+        self.language = None;
+        self.diagnostics.clear();
+        self.diff_handle = None;
+        self.inlay_hints.clear();
+        self.jump_labels.clear();
+        self.document_highlights.clear();
+        self.document_links.clear();
+        self.color_swatches = None;
+        for selection in self.selections.values_mut() {
+            *selection = Selection::point(0);
+        }
+        for view in self.view_data.values_mut() {
+            view.view_position = ViewPosition::default();
+        }
     }
 
     /// Set the programming language for the file if you know the language but don't have the
@@ -1444,6 +1579,9 @@ impl Document {
 
     /// Remove a view's selection and inlay hints from this document.
     pub fn remove_view(&mut self, view_id: ViewId) {
+        if let Some(hex) = &mut self.hex {
+            hex.remove_view(view_id);
+        }
         self.selections.remove(&view_id);
         self.view_data.remove(&view_id);
         self.inlay_hints.remove(&view_id);
@@ -1461,6 +1599,10 @@ impl Document {
         view_id: ViewId,
         emit_lsp_notification: bool,
     ) -> bool {
+        // There is no text to change while the contents are edited as bytes.
+        if self.hex.is_some() {
+            return false;
+        }
         use helix_core::Assoc;
 
         let old_doc = self.text().clone();
@@ -1842,6 +1984,9 @@ impl Document {
 
     /// If there are unsaved modifications.
     pub fn is_modified(&self) -> bool {
+        if let Some(hex) = &self.hex {
+            return hex.is_modified();
+        }
         let history = self.history.take();
         let current_revision = history.current_revision();
         self.history.set(history);
@@ -1864,6 +2009,11 @@ impl Document {
 
     /// Set the document's latest saved revision to the given one.
     pub fn set_last_saved_revision(&mut self, rev: usize, save_time: SystemTime) {
+        if let Some(hex) = &mut self.hex {
+            hex.set_saved(rev);
+            self.last_saved_time = save_time;
+            return;
+        }
         log::debug!(
             "doc {} revision updated {} -> {}",
             self.id,
@@ -1939,6 +2089,9 @@ impl Document {
     }
 
     pub fn word_completion_enabled(&self) -> bool {
+        if self.hex.is_some() {
+            return false;
+        }
         self.language_config()
             .and_then(|lang_config| lang_config.word_completion.and_then(|c| c.enable))
             .unwrap_or_else(|| self.config.load().word_completion.enable)
@@ -1997,6 +2150,10 @@ impl Document {
 
     /// Intialize/updates the differ for this document with a new base.
     pub fn set_diff_base(&mut self, diff_base: Vec<u8>) {
+        if self.hex.is_some() {
+            self.diff_handle = None;
+            return;
+        }
         if let Ok((diff_base, ..)) = from_reader(&mut diff_base.as_slice(), Some(self.encoding)) {
             if let Some(differ) = &self.diff_handle {
                 differ.update_diff_base(diff_base);
@@ -2540,6 +2697,76 @@ mod test {
     use arc_swap::ArcSwap;
 
     use super::*;
+
+    fn open_bytes(dir: &Path, bytes: &[u8]) -> Document {
+        let path = dir.join("file");
+        std::fs::write(&path, bytes).unwrap();
+        Document::open(
+            &path,
+            None,
+            true,
+            Arc::new(ArcSwap::new(Arc::new(Config::default()))),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn binary_files_are_edited_and_saved_as_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        let on_disk = bytes.clone();
+        let mut doc = open_bytes(dir.path(), &bytes);
+        let view = ViewId::default();
+        let hex = doc.hex_mut().unwrap();
+        assert_eq!(hex.bytes(), bytes);
+
+        let change = hex::Change {
+            span: 5..6,
+            bytes: vec![0xAA, 0xBB],
+        };
+        hex.edit(view, vec![change], vec![hex::Selection::point(5)]);
+        bytes.splice(5..6, [0xAA, 0xBB]);
+        assert!(doc.is_modified());
+        assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), on_disk);
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let saved = doc.save_impl(None, true).unwrap();
+        let saved = runtime.block_on(saved).unwrap();
+        doc.set_last_saved_revision(saved.revision, saved.save_time);
+        assert!(!doc.is_modified());
+        assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn switching_between_bytes_and_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases: [&[u8]; 4] = [
+            b"plain\r\ntext\n",
+            b"",
+            b"\xEF\xBB\xBFwith a mark\n",
+            b"\xFF\xFEt\0e\0x\0t\0\n\0",
+        ];
+        for bytes in cases {
+            let mut doc = open_bytes(dir.path(), bytes);
+            assert!(doc.hex().is_none());
+            let text = doc.text().clone();
+            doc.edit_as_bytes();
+            assert_eq!(doc.hex().unwrap().bytes(), bytes);
+            doc.edit_as_text(false).unwrap();
+            assert_eq!(doc.text(), &text);
+        }
+
+        // Whatever the bytes are taken for, text that replaces them saves as the same bytes.
+        let bytes = b"\x7fELF\0\xff\xfe\x80\x81";
+        let mut doc = open_bytes(dir.path(), bytes);
+        assert!(doc.hex().is_some());
+        if doc.edit_as_text(false).is_ok() {
+            assert_eq!(encode(&doc.text, doc.encoding, doc.has_bom), bytes);
+        }
+        doc.edit_as_text(true).unwrap();
+        assert!(doc.hex().is_none());
+    }
 
     #[test]
     fn changeset_to_changes_ignore_line_endings() {

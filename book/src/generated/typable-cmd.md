@@ -55,6 +55,9 @@
 | `:show-directory`, `:pwd` | Show the current working directory. |
 | `:encoding` | Set encoding. Based on `https://encoding.spec.whatwg.org`. |
 | `:character-info`, `:char` | Get info about the character under the primary cursor. |
+| `:hex-view`, `:hex` | Edit the bytes of the current buffer. |
+| `:text-view`, `:text` | Edit the current buffer as text, if its bytes are text. |
+| `:text-view!`, `:text!` | Edit the current buffer as text even if saving that would change its bytes. |
 | `:reload`, `:rl` | Discard changes and reload from the source file. Also repaints the screen. |
 | `:reload-all`, `:rla` | Discard changes and reload all documents from the source files. Also repaints the screen. |
 | `:update`, `:u` | Write changes only if the file has been modified. |
@@ -72,7 +75,7 @@
 | `:hsplit`, `:hs`, `:sp` | Open the file in a horizontal split. |
 | `:hsplit-new`, `:hnew` | Open a scratch buffer in a horizontal split. |
 | `:tutor` | Open the tutorial. |
-| `:goto`, `:g` | Goto line number. |
+| `:goto`, `:g` | Goto line number, or hex offset in a byte buffer (`+`/`-` for relative). |
 | `:set-language`, `:lang` | Set the language of current buffer (show current language if no value specified). |
 | `:set-option`, `:set` | Set a config option at runtime.<br>For example to disable smart case search, use `:set search.smart-case false`. |
 | `:toggle-option`, `:toggle` | Toggle a config option at runtime.<br>For example to toggle smart case search, use `:toggle search.smart-case`. |

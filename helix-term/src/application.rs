@@ -610,7 +610,9 @@ impl Application {
         doc.set_last_saved_revision(doc_save_event.revision, doc_save_event.save_time);
 
         let lines = doc_save_event.text.len_lines();
-        let size = doc_save_event.text.len_bytes();
+        let size = doc_save_event
+            .byte_len
+            .unwrap_or_else(|| doc_save_event.text.len_bytes());
 
         enum Size {
             Bytes(u16),
@@ -645,10 +647,12 @@ impl Application {
             crate::handlers::hot::saved(doc);
         }
         // TODO: fix being overwritten by lsp
-        self.editor.set_status(format!(
-            "'{}' written, {lines}L {size}",
-            get_relative_path(&doc_save_event.path).to_string_lossy(),
-        ));
+        let path = get_relative_path(&doc_save_event.path);
+        let path = path.to_string_lossy();
+        self.editor.set_status(match doc_save_event.byte_len {
+            Some(_) => format!("'{path}' written, {size}"),
+            None => format!("'{path}' written, {lines}L {size}"),
+        });
     }
 
     #[inline(always)]

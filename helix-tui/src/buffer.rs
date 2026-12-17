@@ -26,6 +26,16 @@ pub struct Symbol {
 
 impl Symbol {
     pub fn new(cluster: &str) -> Symbol {
+        // A control character would be acted on by the terminal, not drawn.
+        let mut picture = [0; 4];
+        let cluster = match cluster.as_bytes() {
+            [byte @ (0..=0x1f | 0x7f), ..] => {
+                let code = if *byte == 0x7f { 0x2421 } else { 0x2400 + *byte as u32 };
+                &*char::from_u32(code).unwrap().encode_utf8(&mut picture)
+            }
+            [0xc2, 0x80..=0x9f, ..] => "\u{b7}",
+            _ => cluster,
+        };
         let mut symbol = Symbol {
             len: 0,
             bytes: [0; INLINE_CAPACITY],
@@ -890,6 +900,14 @@ impl std::ops::IndexMut<(u16, u16)> for Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_characters_do_not_reach_the_terminal() {
+        for (control, drawn) in [("\x1b", "␛"), ("\0", "␀"), ("\x7f", "␡"), ("\u{9b}", "·")] {
+            assert_eq!(Symbol::new(control).as_str(), drawn);
+        }
+        assert_eq!(Symbol::new("é").as_str(), "é");
+    }
 
     fn cell(s: &str) -> Cell {
         let mut cell = Cell::default();

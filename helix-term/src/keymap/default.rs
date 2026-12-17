@@ -336,6 +336,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "A-!" => shell_append_output,
         "$" => shell_keep_pipe,
         "C-z" => suspend,
+        "ins" => hex_toggle_insert,
 
         "C-a" => increment,
         "C-x" => decrement,
@@ -384,6 +385,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
         "C-s" => commit_undo_checkpoint,
         "C-x" => completion,
+        "ins" => hex_toggle_insert,
         "C-r" => insert_register,
 
         "C-w" | "A-backspace" => delete_word_backward,

@@ -1627,6 +1627,56 @@ fn get_character_info(
     Ok(())
 }
 
+fn switch_view(cx: &mut compositor::Context, hex: bool, lossy: bool) -> anyhow::Result<()> {
+    let doc = doc_mut!(cx.editor);
+    if doc.hex().is_some() == hex {
+        return Ok(());
+    }
+    ensure!(
+        !doc.is_modified(),
+        "write or undo the changes before switching"
+    );
+    let loader = cx.editor.syn_loader.load();
+    if hex {
+        doc.edit_as_bytes();
+    } else {
+        doc.edit_as_text(lossy)?;
+        doc.detect_language(&loader);
+    }
+    let id = doc.id();
+    for (view, _) in cx.editor.tree.views_mut() {
+        view.reset_document(&id);
+    }
+    cx.editor.refresh_language_servers(id);
+    request_full_redraw(cx);
+    Ok(())
+}
+
+fn hex_view(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    switch_view(cx, true, false)
+}
+
+fn text_view(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    switch_view(cx, false, false)
+}
+
+fn force_text_view(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    switch_view(cx, false, true)
+}
+
 /// Reload the [`Document`] from its source file.
 fn reload(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
@@ -2297,6 +2347,12 @@ pub(super) fn goto_line_number(
     args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
+    if doc!(cx.editor).hex().is_some() {
+        return match (event, args.first()) {
+            (PromptEvent::Validate, Some(to)) => super::hex::goto_offset(cx.editor, to),
+            _ => Ok(()),
+        };
+    }
     match event {
         PromptEvent::Abort => abort_goto_line_number_preview(cx),
         PromptEvent::Validate => {
@@ -3851,6 +3907,42 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "hex-view",
+        aliases: &["hex"],
+        doc: "Edit the bytes of the current buffer.",
+        shell: false,
+        fun: hex_view,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "text-view",
+        aliases: &["text"],
+        doc: "Edit the current buffer as text, if its bytes are text.",
+        shell: false,
+        fun: text_view,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "text-view!",
+        aliases: &["text!"],
+        doc: "Edit the current buffer as text even if saving that would change its bytes.",
+        shell: false,
+        fun: force_text_view,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
         name: "reload",
         aliases: &["rl"],
         doc: "Discard changes and reload from the source file. Also repaints the screen.",
@@ -4059,7 +4151,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "goto",
         aliases: &["g"],
-        doc: "Goto line number.",
+        doc: "Goto line number, or hex offset in a byte buffer (`+`/`-` for relative).",
         shell: false,
         fun: goto_line_number,
         completer: CommandCompleter::none(),

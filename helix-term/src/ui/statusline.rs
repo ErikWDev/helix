@@ -333,13 +333,19 @@ where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
     let selection = context.doc.selection(context.view.id);
-    let count = selection.len();
+    let (count, primary) = match context.doc.hex() {
+        Some(hex) => {
+            let view = hex.view(context.view.id);
+            (view.selections().len(), view.primary_index())
+        }
+        None => (selection.len(), selection.primary_index()),
+    };
     write(
         context,
         if count == 1 {
             " 1 sel ".into()
         } else {
-            format!(" {}/{count} sels ", selection.primary_index() + 1).into()
+            format!(" {}/{count} sels ", primary + 1).into()
         },
     );
 }
@@ -348,6 +354,12 @@ fn render_primary_selection_length<'a, F>(context: &mut RenderContext<'a>, write
 where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
+    if let Some(hex) = context.doc.hex() {
+        let primary = hex.view(context.view.id).primary();
+        let n = hex.span(primary).len();
+        let s = if n == 1 { "" } else { "s" };
+        return write(context, format!(" {n} byte{s} ").into());
+    }
     let tot_sel = context.doc.selection(context.view.id).primary().len();
     write(
         context,
@@ -370,6 +382,16 @@ fn render_position<'a, F>(context: &mut RenderContext<'a>, write: F)
 where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
+    if let Some(hex) = context.doc.hex() {
+        let primary = hex.view(context.view.id).primary();
+        let n = hex.span(primary).len();
+        let at = primary.head;
+        let text = match n {
+            0 | 1 => format!(" {at:#x} "),
+            _ => format!(" {at:#x} ({n} bytes) "),
+        };
+        return write(context, text.into());
+    }
     let position = get_position(context);
     write(
         context,
@@ -381,6 +403,9 @@ fn render_total_line_numbers<'a, F>(context: &mut RenderContext<'a>, write: F)
 where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
+    if let Some(hex) = context.doc.hex() {
+        return write(context, format!(" {:#x} ", hex.len()).into());
+    }
     let total_line_numbers = context.doc.text().len_lines();
 
     write(context, format!(" {} ", total_line_numbers).into());
@@ -390,6 +415,11 @@ fn render_position_percentage<'a, F>(context: &mut RenderContext<'a>, write: F)
 where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
+    if let Some(hex) = context.doc.hex() {
+        let primary = hex.view(context.view.id).primary();
+        let percent = (primary.head + 1).min(hex.len()) * 100 / hex.len().max(1);
+        return write(context, format!("{percent}%").into());
+    }
     let position = get_position(context);
     let maxrows = context.doc.text().len_lines();
     write(
@@ -485,11 +515,17 @@ fn render_read_only_indicator<'a, F>(context: &mut RenderContext<'a>, write: F)
 where
     F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
 {
-    let title = if context.doc.readonly {
-        " [readonly] "
-    } else {
-        ""
-    };
+    let mut title = String::new();
+    if context.doc.readonly {
+        title.push_str(" [readonly] ");
+    }
+    if let Some(hex) = context.doc.hex() {
+        title.push_str(if hex.inserting {
+            " [bytes, insert] "
+        } else {
+            " [bytes, replace] "
+        });
+    }
     write(context, title.into());
 }
 

@@ -654,6 +654,12 @@ impl View {
         self.docs_access_history.retain(|doc| doc != doc_id);
     }
 
+    /// Forgets where this view was in a document whose contents were replaced.
+    pub fn reset_document(&mut self, doc_id: &DocumentId) {
+        self.jumps.remove(doc_id);
+        self.doc_revisions.remove(doc_id);
+    }
+
     // pub fn traverse<F>(&self, text: RopeSlice, start: usize, end: usize, fun: F)
     // where
     //     F: Fn(usize, usize),

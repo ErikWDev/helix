@@ -23,6 +23,7 @@ unicode-lines = []
 bench = []
 
 [dependencies]
+memchr = "2"
 helix-stdx = { path = "../helix-stdx" }
 helix-core = { path = "../helix-core" }
 helix-event = { path = "../helix-event" }

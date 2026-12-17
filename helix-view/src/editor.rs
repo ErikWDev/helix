@@ -2142,7 +2142,15 @@ impl Editor {
     }
 
     pub fn new_file_from_stdin(&mut self, action: Action) -> Result<DocumentId, Error> {
-        let (stdin, encoding, has_bom) = crate::document::read_to_string(&mut stdin(), None)?;
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut stdin(), &mut input)?;
+        let head = &input[..input.len().min(crate::hex::DETECT_BYTES)];
+        if crate::hex::is_binary(head) {
+            let doc = Document::from_binary(input.into(), self.config.clone(), self.syn_loader.clone());
+            return Ok(self.new_file_from_document(action, doc));
+        }
+        let (stdin, encoding, has_bom) =
+            crate::document::read_to_string(&mut input.as_slice(), None)?;
         let doc = Document::from(
             helix_core::Rope::default(),
             Some((encoding, has_bom)),
@@ -2185,8 +2193,10 @@ impl Editor {
                 Editor::doc_diagnostics(&self.language_servers, &self.diagnostics, &doc);
             doc.replace_diagnostics(diagnostics, &[], None);
 
-            if let Some(diff_base) = self.diff_providers.get_diff_base(&path) {
-                doc.set_diff_base(diff_base);
+            if doc.hex().is_none() {
+                if let Some(diff_base) = self.diff_providers.get_diff_base(&path) {
+                    doc.set_diff_base(diff_base);
+                }
             }
             doc.set_version_control_head(self.diff_providers.get_current_head_name(&path));
 
@@ -2600,6 +2610,16 @@ impl Editor {
 
         self.mode = Mode::Normal;
         let (view, doc) = current!(self);
+
+        if let Some(hex) = doc.hex_mut() {
+            hex.commit();
+            let last = hex.len().saturating_sub(1);
+            hex.map_selections(view.id, |_, s| crate::hex::Selection {
+                anchor: s.anchor.min(last),
+                head: s.head.min(last),
+            });
+            return;
+        }
 
         try_restore_indent(doc, view);
 

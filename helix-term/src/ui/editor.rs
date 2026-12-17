@@ -84,8 +84,16 @@ impl EditorView {
         is_focused: bool,
     ) {
         let inner = view.inner_area(doc);
-        let area = view.area;
         let theme = &editor.theme;
+        if let Some(hex) = doc.hex() {
+            let focused = self.terminal_focused;
+            let area = view.area.clip_bottom(1);
+            super::hex::render(
+                editor, hex, view.id, area, surface, theme, is_focused, focused,
+            );
+            self.render_view_frame(editor, doc, view, viewport, surface, is_focused);
+            return;
+        }
         let config = editor.config();
         let loader = editor.syn_loader.load();
 
@@ -217,22 +225,35 @@ impl EditorView {
             decorations,
         );
 
+        if config.inline_diagnostics.disabled()
+            && config.end_of_line_diagnostics == DiagnosticFilter::Disable
+        {
+            Self::render_diagnostics(doc, view, inner, surface, theme);
+        }
+
+        self.render_view_frame(editor, doc, view, viewport, surface, is_focused);
+    }
+
+    /// Draws what surrounds the contents of a view: its border and statusline.
+    fn render_view_frame(
+        &self,
+        editor: &Editor,
+        doc: &Document,
+        view: &View,
+        viewport: Rect,
+        surface: &mut Surface,
+        is_focused: bool,
+    ) {
         // if we're not at the edge of the screen, draw a right border
         if viewport.right() != view.area.right() {
-            let x = area.right();
-            let border_style = theme.get("ui.window");
-            for y in area.top()..area.bottom() {
+            let x = view.area.right();
+            let border_style = editor.theme.get("ui.window");
+            for y in view.area.top()..view.area.bottom() {
                 surface[(x, y)]
                     .set_symbol(tui::symbols::line::VERTICAL)
                     //.set_symbol(" ")
                     .set_style(border_style);
             }
-        }
-
-        if config.inline_diagnostics.disabled()
-            && config.end_of_line_diagnostics == DiagnosticFilter::Disable
-        {
-            Self::render_diagnostics(doc, view, inner, surface, theme);
         }
 
         let statusline_area = view
@@ -1200,6 +1221,41 @@ impl EditorView {
             ..
         } = *event;
 
+        if let Some((view_id, at, side)) = super::hex::hit(cxt.editor, column, row) {
+            let select = cxt.editor.mode == Mode::Select;
+            match kind {
+                MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left) => {
+                    cxt.editor.focus(view_id);
+                    let doc_id = view!(cxt.editor, view_id).doc;
+                    let hex = doc_mut!(cxt.editor, &doc_id).hex_mut().unwrap();
+                    let extend = select || matches!(kind, MouseEventKind::Drag(_));
+                    let anchor = if extend {
+                        hex.view(view_id).primary().anchor
+                    } else {
+                        at
+                    };
+                    let mut selections = if modifiers == KeyModifiers::ALT && !extend {
+                        hex.view(view_id).selections().to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    selections.push(helix_view::hex::Selection { anchor, head: at });
+                    let primary = selections.len() - 1;
+                    hex.set_selections(view_id, selections, primary);
+                    hex.view_mut(view_id).column = side;
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let rows = config.scroll_lines.abs();
+                    let up = matches!(kind, MouseEventKind::ScrollUp);
+                    let rows = if up { -rows } else { rows };
+                    commands::hex::scroll_view(cxt.editor, view_id, rows);
+                }
+                _ => return EventResult::Ignored(None),
+            }
+            return EventResult::Consumed(None);
+        }
+
         let pos_and_view = |editor: &Editor, row, column, ignore_virtual_text| {
             editor.tree.views().find_map(|(view, _focus)| {
                 view.pos_at_screen_coords(
@@ -1701,7 +1757,7 @@ impl Component for EditorView {
     }
 
     fn cursor(&self, _area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
-        match editor.cursor() {
+        match super::hex::cursor(editor).unwrap_or_else(|| editor.cursor()) {
             // all block cursors are drawn manually
             (pos, CursorKind::Block) => {
                 if self.terminal_focused {

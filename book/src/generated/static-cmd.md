@@ -1,6 +1,7 @@
 | Name | Description | Default keybinds |
 | --- | --- | --- |
 | `no_op` | Do nothing |  |
+| `hex_toggle_insert` | Switch typing in a byte buffer between inserting and replacing | normal: `` <ins> ``, select: `` <ins> ``, insert: `` <ins> `` |
 | `move_char_left` | Move left | normal: `` h ``, `` <left> ``, insert: `` <left> `` |
 | `move_char_right` | Move right | normal: `` l ``, `` <right> ``, insert: `` <right> `` |
 | `move_line_up` | Move up | normal: `` gk `` |

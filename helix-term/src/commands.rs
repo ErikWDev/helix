@@ -1,4 +1,5 @@
 pub(crate) mod dap;
+pub(crate) mod hex;
 pub(crate) mod lsp;
 pub(crate) mod output;
 pub(crate) mod syntax;
@@ -265,7 +266,11 @@ impl MappableCommand {
                     cx.editor.set_error(format!("no such command: '{name}'"));
                 }
             }
-            Self::Static { fun, .. } => (fun)(cx),
+            Self::Static { name, fun, .. } => {
+                if !hex::execute(name, cx) {
+                    (fun)(cx)
+                }
+            }
             Self::Macro { keys, .. } => {
                 // Protect against recursive macros.
                 if cx.editor.macro_replaying.contains(&'@') {
@@ -305,6 +310,7 @@ impl MappableCommand {
     #[rustfmt::skip]
     static_commands!(
         no_op, "Do nothing",
+        hex_toggle_insert, "Switch typing in a byte buffer between inserting and replacing",
         move_char_left, "Move left",
         move_char_right, "Move right",
         move_line_up, "Move up",
@@ -720,6 +726,10 @@ impl PartialEq for MappableCommand {
             _ => false,
         }
     }
+}
+
+fn hex_toggle_insert(cx: &mut Context) {
+    hex::toggle_insert(cx);
 }
 
 fn no_op(_cx: &mut Context) {}
@@ -4357,6 +4367,9 @@ pub mod insert {
     use helix_view::editor::SmartTabConfig;
 
     pub fn insert_char(cx: &mut Context, c: char) {
+        if super::hex::insert_char(cx, c) {
+            return;
+        }
         let (view, doc) = current_ref!(cx.editor);
         let text = doc.text();
         let selection = doc.selection(view.id);
@@ -5035,6 +5048,9 @@ fn paste_impl(
 }
 
 pub(crate) fn paste_bracketed_value(cx: &mut Context, contents: String) {
+    if hex::paste_text(cx, &contents) {
+        return;
+    }
     let count = cx.count();
     let paste = match cx.editor.mode {
         Mode::Insert | Mode::Select => Paste::Cursor,

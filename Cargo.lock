@@ -1777,6 +1777,7 @@ dependencies = [
  "kstring",
  "libc",
  "log",
+ "memchr",
  "parking_lot",
  "quickcheck",
  "rustix 1.1.4",

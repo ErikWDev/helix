@@ -1,5 +1,6 @@
 mod completion;
 pub mod document;
+mod hex;
 pub(crate) mod editor;
 mod info;
 pub mod lsp;
