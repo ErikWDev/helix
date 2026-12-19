@@ -9,7 +9,8 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::{ensure, Result};
 use helix_core::{
-    char_idx_at_visual_offset, visual_offset_from_anchor, Assoc, Range, Selection, Transaction,
+    char_idx_at_visual_offset, visual_offset_from_anchor, visual_offset_from_block, Assoc, Range,
+    Selection, Transaction,
 };
 use helix_event::register_hook;
 use helix_stdx::shell::ShellKind;
@@ -300,7 +301,7 @@ pub(crate) fn keep_at_end(doc: &mut Document, view: &View, view_id: ViewId, scro
             viewport.height as usize,
         )
         .is_ok();
-        if fits {
+        let mut offset = if fits {
             ViewPosition::default()
         } else {
             let mut offset = doc.view_offset(view_id);
@@ -314,7 +315,32 @@ pub(crate) fn keep_at_end(doc: &mut Document, view: &View, view_id: ViewId, scro
                 &annotations,
             );
             offset
+        };
+        if !text_fmt.soft_wrap {
+            let col = visual_offset_from_anchor(
+                text,
+                offset.anchor,
+                cursor,
+                &text_fmt,
+                &annotations,
+                viewport.height as usize,
+            )
+            .unwrap_or_else(|_| {
+                visual_offset_from_block(text, offset.anchor, cursor, &text_fmt, &annotations)
+            })
+            .0
+            .col;
+            let width = viewport.width as usize;
+            let left = scrolloff.min(width.saturating_sub(1) / 2);
+            let right = scrolloff.min(width / 2);
+            let last_col = offset.horizontal_offset + width.saturating_sub(1).saturating_sub(right);
+            if col > last_col {
+                offset.horizontal_offset += col - last_col;
+            } else if col < offset.horizontal_offset + left {
+                offset.horizontal_offset = col.saturating_sub(left);
+            }
         }
+        offset
     };
     doc.set_view_offset(view_id, offset);
 }

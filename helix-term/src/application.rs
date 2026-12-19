@@ -284,7 +284,13 @@ impl Application {
         // reset cursor cache
         self.editor.cursor_cache.reset();
 
-        let pos = pos.map(|pos| (pos.col as u16, pos.row as u16));
+        let (pos, kind) = match pos {
+            Some(pos) if pos.col < area.width as usize && pos.row < area.height as usize => {
+                (Some((pos.col as u16, pos.row as u16)), kind)
+            }
+            Some(_) => (None, helix_view::graphics::CursorKind::Hidden),
+            None => (None, kind),
+        };
         self.terminal.draw(pos, kind).unwrap();
     }
 
